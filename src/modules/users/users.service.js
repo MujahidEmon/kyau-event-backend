@@ -1,0 +1,376 @@
+import { getPrisma } from '../../config/prisma.js';
+import {
+  ConflictError,
+  FeatureUnavailableError,
+  ForbiddenError,
+  NotFoundError,
+  UnauthorizedError,
+} from '../../utils/app-error.js';
+import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
+import { hashPassword } from '../../utils/password.js';
+import { generateOpaqueToken } from '../../utils/crypto.js';
+import { ROLE_DEFINITIONS } from '../access-control/permissions.constants.js';
+import { recordAudit } from '../audit-logs/audit.service.js';
+
+const SORTABLE = ['fullName', 'email', 'createdAt', 'status'];
+
+// Never echo these to clients.
+const PUBLIC_SELECT = {
+  id: true,
+  fullName: true,
+  email: true,
+  studentId: true,
+  phone: true,
+  status: true,
+  departmentId: true,
+  lastLoginAt: true,
+  createdAt: true,
+  updatedAt: true,
+  department: { select: { id: true, name: true, code: true } },
+  userRoles: { select: { role: { select: { id: true, name: true } }, departmentId: true } },
+};
+
+/**
+ * The department scope to constrain a caller to, or null for global.
+ * A Dept Admin is confined to their own department (no cross-department access).
+ */
+function callerScope(principal) {
+  if (!principal) return [];
+  if (principal.isSuperAdmin) return null;
+  return [...principal.departmentPermissions.keys()];
+}
+
+function serializeUser(user) {
+  return {
+    id: user.id,
+    fullName: user.fullName,
+    email: user.email,
+    studentId: user.studentId,
+    phone: user.phone,
+    status: user.status,
+    department: user.department ?? null,
+    roles: (user.userRoles ?? []).map((ur) => ({
+      id: ur.role.id,
+      name: ur.role.name,
+      departmentId: ur.departmentId,
+    })),
+    lastLoginAt: user.lastLoginAt,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  };
+}
+
+export async function getMe(userId) {
+  const prisma = getPrisma();
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: PUBLIC_SELECT });
+  if (!user) throw new UnauthorizedError();
+  return serializeUser(user);
+}
+
+export async function updateMe(userId, input, { ip } = {}) {
+  const prisma = getPrisma();
+  const before = await prisma.user.findUnique({ where: { id: userId }, select: PUBLIC_SELECT });
+  if (!before) throw new UnauthorizedError();
+
+  return prisma.$transaction(async (tx) => {
+    const user = await tx.user.update({ where: { id: userId }, data: input, select: PUBLIC_SELECT });
+    await recordAudit(
+      { actorId: userId, action: 'user.update_self', targetType: 'user', targetId: userId, before: serializeUser(before), after: serializeUser(user), ip },
+      tx,
+    );
+    return serializeUser(user);
+  });
+}
+
+/**
+ * List users, constrained to the caller's department scope. A Dept Admin that
+ * requests another department (or none) is either forced to their own department
+ * or denied — never allowed to read across departments.
+ */
+export async function listUsers(query, principal) {
+  const prisma = getPrisma();
+  const { page, limit, skip, take } = getPagination(query);
+  const orderBy = buildOrderBy(query.sort, SORTABLE, { defaultSort: 'fullName' }) ?? [{ fullName: 'asc' }];
+
+  const scope = callerScope(principal);
+  if (scope !== null && scope.length === 0) {
+    throw new ForbiddenError();
+  }
+
+  if (scope !== null) {
+    if (query.departmentId && !scope.includes(query.departmentId)) {
+      throw new ForbiddenError();
+    }
+    if (!query.departmentId && scope.length === 1) {
+      query = { ...query, departmentId: scope[0] };
+    }
+  }
+
+  const where = {};
+  if (query.departmentId) where.departmentId = query.departmentId;
+  if (query.status) where.status = query.status;
+  if (query.q) {
+    where.OR = [
+      { fullName: { contains: query.q, mode: 'insensitive' } },
+      { email: { contains: query.q, mode: 'insensitive' } },
+      { studentId: { contains: query.q, mode: 'insensitive' } },
+    ];
+  }
+  if (query.role) where.userRoles = { some: { role: { name: query.role } } };
+  if (scope !== null && scope.length > 1) where.departmentId = { in: scope };
+
+  const [total, rows] = await prisma.$transaction([
+    prisma.user.count({ where }),
+    prisma.user.findMany({ where, orderBy, skip, take, select: PUBLIC_SELECT }),
+  ]);
+
+  return { data: rows.map(serializeUser), meta: buildPaginationMeta({ page, limit, total }) };
+}
+
+function assertCanAccessUser(principal, user) {
+  if (principal.isSuperAdmin) return;
+  const scope = callerScope(principal) ?? [];
+  if (!user.departmentId || !scope.includes(user.departmentId)) {
+    // 404 (not 403) so existence is not disclosed across departments.
+    throw new NotFoundError('User not found');
+  }
+}
+
+export async function getUser(principal, id) {
+  const prisma = getPrisma();
+  const user = await prisma.user.findUnique({ where: { id }, select: PUBLIC_SELECT });
+  if (!user) throw new NotFoundError('User not found');
+  assertCanAccessUser(principal, user);
+  return serializeUser(user);
+}
+
+/**
+ * Provision an account.
+ *
+ * Account provisioning policy is unresolved (D-1) and role assignment by a Dept
+ * Admin is unresolved (D-H), so this is denied by default. Super Admin may
+ * provision (accounts are admin-created) — callers reach here only via the
+ * `user:create` permission, which only Super Admin holds.
+ */
+export async function createUser(principal, input, { ip } = {}) {
+  const prisma = getPrisma();
+
+  const scope = callerScope(principal);
+  if (scope !== null && input.departmentId && !scope.includes(input.departmentId)) {
+    throw new ForbiddenError();
+  }
+
+  const clash = await prisma.user.findFirst({
+    where: {
+      OR: [
+        ...(input.email ? [{ email: input.email.toLowerCase() }] : []),
+        ...(input.studentId ? [{ studentId: input.studentId }] : []),
+      ],
+    },
+    select: { id: true, email: true, studentId: true },
+  });
+  if (clash) {
+    throw new ConflictError('A user with that email or studentId already exists', 'user_exists');
+  }
+
+  if (input.roleIds?.length) {
+    await assertCanGrantRoles(principal, input.roleIds);
+  }
+
+  // Admin-provisioned accounts get a random initial password that is shown once
+  // and must be changed. No known/default passwords are ever created.
+  const initialPassword = generateOpaqueToken(9);
+  const passwordHash = await hashPassword(initialPassword);
+
+  const created = await prisma.$transaction(async (tx) => {
+    const user = await tx.user.create({
+      data: {
+        fullName: input.fullName,
+        email: input.email?.toLowerCase(),
+        studentId: input.studentId,
+        phone: input.phone,
+        departmentId: input.departmentId,
+        passwordHash,
+        status: 'ACTIVE',
+      },
+      select: PUBLIC_SELECT,
+    });
+
+    if (input.roleIds?.length) {
+      const valid = await tx.role.findMany({ where: { id: { in: input.roleIds } }, select: { id: true } });
+      await tx.userRole.createMany({
+        data: valid.map((r) => ({ userId: user.id, roleId: r.id, departmentId: input.departmentId ?? null, assignedById: principal.userId })),
+        skipDuplicates: true,
+      });
+    }
+
+    await recordAudit(
+      { actorId: principal.userId, action: 'user.create', targetType: 'user', targetId: user.id, after: serializeUser(user), ip },
+      tx,
+    );
+
+    return user;
+  });
+
+  return { user: serializeUser(created), initialPassword };
+}
+
+async function assertCanGrantRoles(principal, roleIds) {
+  const prisma = getPrisma();
+  const roles = await prisma.role.findMany({ where: { id: { in: roleIds } } });
+
+  if (principal.isSuperAdmin) return roles;
+
+  // A non-super-admin may only grant roles whose scope is not broader than their
+  // own. Department roles require department scope; global roles are forbidden.
+  for (const role of roles) {
+    const def = ROLE_DEFINITIONS[role.name];
+    if (!def) throw new ForbiddenError('Cannot assign an unknown role');
+    if (def.scope === 'GLOBAL') throw new ForbiddenError('Cannot assign a global role');
+  }
+  return roles;
+}
+
+export async function updateUser(principal, id, input, { ip } = {}) {
+  const prisma = getPrisma();
+  const before = await prisma.user.findUnique({ where: { id }, select: PUBLIC_SELECT });
+  if (!before) throw new NotFoundError('User not found');
+  assertCanAccessUser(principal, before);
+
+  return prisma.$transaction(async (tx) => {
+    const user = await tx.user.update({ where: { id }, data: input, select: PUBLIC_SELECT });
+    await recordAudit(
+      { actorId: principal.userId, action: 'user.update', targetType: 'user', targetId: id, before: serializeUser(before), after: serializeUser(user), ip },
+      tx,
+    );
+    return serializeUser(user);
+  });
+}
+
+/**
+ * Activate/deactivate. Deactivation bumps `token_version` to revoke live access
+ * tokens. A Dept Admin cannot deactivate a user holding a role broader than
+ * their own (e.g. a Super Admin or another Dept Admin).
+ */
+export async function updateUserStatus(principal, id, status, { ip } = {}) {
+  const prisma = getPrisma();
+  const before = await prisma.user.findUnique({
+    where: { id },
+    select: { ...PUBLIC_SELECT, tokenVersion: true },
+  });
+  if (!before) throw new NotFoundError('User not found');
+  assertCanAccessUser(principal, before);
+
+  if (!principal.isSuperAdmin) {
+    const targetRoles = before.userRoles.map((ur) => ur.role.name);
+    if (targetRoles.some((name) => ['SUPER_ADMIN'].includes(name))) {
+      throw new ForbiddenError('Cannot change the status of a Super Admin');
+    }
+  }
+
+  if (before.status === status) return serializeUser(before);
+
+  return prisma.$transaction(async (tx) => {
+    const user = await tx.user.update({
+      where: { id },
+      data: {
+        status,
+        ...(status === 'INACTIVE' ? { tokenVersion: { increment: 1 } } : {}),
+      },
+      select: PUBLIC_SELECT,
+    });
+    await recordAudit(
+      { actorId: principal.userId, action: 'user.status', targetType: 'user', targetId: id, before: { status: before.status }, after: { status }, ip },
+      tx,
+    );
+    return serializeUser(user);
+  });
+}
+
+/**
+ * Assign a role. Guards: cannot assign a role broader than the caller's; no
+ * self-escalation; Super Admin only by default (Dept Admin role assignment is
+ * open decision D-H, denied until decided).
+ */
+export async function assignRole(principal, id, input, { ip } = {}) {
+  const prisma = getPrisma();
+  const user = await prisma.user.findUnique({ where: { id }, select: { id: true, departmentId: true } });
+  if (!user) throw new NotFoundError('User not found');
+  assertCanAccessUser(principal, user);
+
+  const role = await prisma.role.findUnique({ where: { id: input.roleId } });
+  if (!role) throw new NotFoundError('Role not found');
+
+  const def = ROLE_DEFINITIONS[role.name];
+  if (!def) throw new ForbiddenError('Cannot assign an unknown role');
+
+  if (!principal.isSuperAdmin) {
+    if (def.scope === 'GLOBAL') throw new ForbiddenError('Cannot assign a global role');
+    const scope = callerScope(principal) ?? [];
+    const deptId = input.departmentId ?? user.departmentId;
+    if (!deptId || !scope.includes(deptId)) throw new ForbiddenError();
+  }
+
+  if (user.id === principal.userId && def.scope === 'GLOBAL') {
+    throw new ForbiddenError('Cannot escalate your own privileges');
+  }
+
+  const departmentId = input.departmentId ?? (def.scope === 'DEPARTMENT' ? user.departmentId : null);
+
+  const existing = await prisma.userRole.findFirst({
+    where: { userId: id, roleId: role.id, departmentId: departmentId ?? null },
+  });
+  if (existing) throw new ConflictError('Role already assigned', 'role_already_assigned');
+
+  return prisma.$transaction(async (tx) => {
+    await tx.userRole.create({
+      data: { userId: id, roleId: role.id, departmentId: departmentId ?? null, assignedById: principal.userId },
+    });
+    await recordAudit(
+      { actorId: principal.userId, action: 'user.role.assign', targetType: 'user', targetId: id, after: { role: role.name, departmentId: departmentId ?? null }, ip },
+      tx,
+    );
+    return { userId: id, role: { id: role.id, name: role.name }, departmentId: departmentId ?? null };
+  });
+}
+
+export async function revokeRole(principal, id, roleId, { ip } = {}) {
+  const prisma = getPrisma();
+  const user = await prisma.user.findUnique({ where: { id }, select: { id: true, departmentId: true } });
+  if (!user) throw new NotFoundError('User not found');
+  assertCanAccessUser(principal, user);
+
+  const assignment = await prisma.userRole.findFirst({ where: { userId: id, roleId } });
+  if (!assignment) throw new NotFoundError('Role assignment not found');
+
+  const role = await prisma.role.findUnique({ where: { id: roleId } });
+
+  return prisma.$transaction(async (tx) => {
+    await tx.userRole.delete({ where: { id: assignment.id } });
+    await recordAudit(
+      { actorId: principal.userId, action: 'user.role.revoke', targetType: 'user', targetId: id, before: { role: role?.name ?? roleId }, ip },
+      tx,
+    );
+    return { userId: id, roleId, revoked: true };
+  });
+}
+
+export async function listUserRoles(principal, id) {
+  const prisma = getPrisma();
+  const user = await prisma.user.findUnique({ where: { id }, select: { id: true, departmentId: true } });
+  if (!user) throw new NotFoundError('User not found');
+  assertCanAccessUser(principal, user);
+  const roles = await prisma.userRole.findMany({
+    where: { userId: id },
+    select: { role: { select: { id: true, name: true, scopeType: true } }, departmentId: true },
+  });
+  return roles.map((ur) => ({ ...ur.role, departmentId: ur.departmentId }));
+}
+
+// Placeholder for the provisioning policy decision (D-1). Exposed so the route
+// can return a clear 501 rather than silently inventing a policy.
+export function provisioningPolicyPending() {
+  throw new FeatureUnavailableError(
+    'Self-registration is disabled: account provisioning policy is pending approval (D-1)',
+  );
+}

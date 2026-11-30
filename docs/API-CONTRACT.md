@@ -200,6 +200,32 @@ Returns `id`, `fullName`, `email`, `department`, `status`, `roles` (with scopes)
 - `PATCH /users/{id}/status` body: `{ status: "ACTIVE" | "INACTIVE" }`; bumps `token_version` to revoke live access tokens.
 - `POST /users/{id}/roles` body: `{ roleId, departmentId? }`; cannot grant a role broader than caller's; no self-escalation (`403`).
 
+### 4.3 Implementation notes (Prompt 11 — implemented)
+
+**Status codes as implemented:**
+
+| Case | Response |
+|---|---|
+| Resource in another department (user or department detail/update) | **404** — never 403, so existence is not disclosed |
+| Listing with a foreign `departmentId` | **403** |
+| Protected/unknown fields in a body (`status`, `passwordHash`, `tokenVersion`, …) | **400 `validation_error`** (explicitly rejected, not silently stripped) |
+| Duplicate `email`/`studentId`/department `code`/`name` | **409** |
+| `POST /users` or role assign/revoke by a non-Super-Admin | **403** (D-H pending) |
+
+**Provisioning (D-1).** `POST /users` is Super-Admin only and uses **admin-created
+accounts**: the server generates a random initial password, returns it **once** in
+the response (`data.initialPassword`), and stores only its bcrypt hash. No default
+or known passwords are ever created, and no demo users are seeded. Public
+self-registration remains absent (returns `501` if requested).
+
+**Audit.** `user.create`, `user.update`, `user.update_self`, `user.status`,
+`user.role.assign`, `user.role.revoke`, `department.create`, `department.update`,
+`department.status` each write an `audit_logs` row inside the same transaction,
+with sensitive fields stripped from summaries.
+
+**Department deactivation** is blocked (`422 department_in_use`) while the
+department has active users or non-archived events.
+
 ---
 
 ## 5. Event Categories

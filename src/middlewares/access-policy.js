@@ -1,13 +1,20 @@
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '../utils/app-error.js';
 import { getPrisma } from '../config/prisma.js';
-import { can } from '../modules/access-control/access-control.service.js';
+import { can, canAtAnyScope } from '../modules/access-control/access-control.service.js';
 
 /**
  * Resolve the department a target resource belongs to, from the request.
  * Returns undefined when the resource has no department notion.
+ *
+ * Routes use different param names, so resolution is path-aware:
+ *   - /departments/:id            → the department itself
+ *   - /users/:id                  → the user's department
+ *   - /events/:eventId            → the event's department
+ *   - /registrations/:registrationId → the event's department
  */
 async function resolveTargetDepartmentId(req) {
   const prisma = getPrisma();
+  const path = req.baseUrl || req.path || '';
 
   if (req.params.departmentId) return req.params.departmentId;
 
@@ -27,13 +34,14 @@ async function resolveTargetDepartmentId(req) {
     return reg?.event?.departmentId;
   }
 
-  if (req.params.userId || req.params.id) {
+  if (req.params.userId || (req.params.id && /users/.test(path))) {
     const id = req.params.userId || req.params.id;
-    // Only treat {id} as a user when the route is a user route; otherwise skip.
-    if (req.baseUrl?.includes('/users') || req.params.userId) {
-      const user = await prisma.user.findUnique({ where: { id }, select: { departmentId: true } });
-      return user?.departmentId ?? undefined;
-    }
+    const user = await prisma.user.findUnique({ where: { id }, select: { departmentId: true } });
+    return user?.departmentId ?? undefined;
+  }
+
+  if (req.params.id && /departments/.test(path)) {
+    return req.params.id;
   }
 
   return undefined;
@@ -75,13 +83,20 @@ async function resolveTargetEventId(req) {
 /**
  * Build the authorization middleware for a permission key (or keys).
  *
- * Scope is resolved from the request:
- *   - `department` — the target's department (from params/DB).
- *   - `event`      — the target's event (from params/DB).
- * Department and event grants are both considered. Deny by default.
+ * Scope modes:
+ *   - `any`        — pass if the caller holds the key at ANY scope (global,
+ *                    department, or event). Used for list endpoints and for
+ *                    routes where the service performs the object-level check
+ *                    (and returns 404 to avoid leaking existence).
+ *   - `department` — resolve the target's department and require the grant there.
+ *   - `event`      — resolve the target's event and require the grant there.
+ *   - `global`     — global grants only (super-admin style actions).
+ *   - `auto`       — resolve both department and event, either may satisfy.
+ *
+ * Deny by default.
  *
  * @param {string|string[]} required
- * @param {{ mode?: 'all'|'any', scope?: 'global'|'department'|'event'|'auto', allowSelf?: (req)=>boolean }} [options]
+ * @param {{ mode?: 'all'|'any', scope?: 'global'|'department'|'event'|'any'|'auto', allowSelf?: (args:{req,principal})=>boolean }} [options]
  */
 export function policy(required, { mode = 'all', scope = 'auto', allowSelf } = {}) {
   return async function enforcePolicy(req, _res, next) {
@@ -95,14 +110,23 @@ export function policy(required, { mode = 'all', scope = 'auto', allowSelf } = {
         return next();
       }
 
-      // Self-scoped actions (e.g. read own registration) pass when the caller
-      // owns the object; ownership is verified by the caller-supplied check.
       if (allowSelf?.({ req, principal })) {
         return next();
       }
 
-      const departmentId = scope === 'event' ? undefined : await resolveTargetDepartmentId(req);
-      const eventId = scope === 'department' ? undefined : await resolveTargetEventId(req);
+      if (scope === 'any') {
+        if (canAtAnyScope(principal, required, { mode })) return next();
+        throw new ForbiddenError();
+      }
+
+      const departmentId = scope === 'event' || scope === 'global' ? undefined : await resolveTargetDepartmentId(req);
+      const eventId = scope === 'department' || scope === 'global' ? undefined : await resolveTargetEventId(req);
+
+      if (scope === 'global') {
+        // No target scope may satisfy a global-only action.
+        if (canAtAnyScope(principal, required, { mode, globalOnly: true })) return next();
+        throw new ForbiddenError();
+      }
 
       if (can(principal, required, { mode, departmentId, eventId })) {
         return next();

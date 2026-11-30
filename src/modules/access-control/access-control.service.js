@@ -155,6 +155,32 @@ export function can(principal, required, { mode = 'all', departmentId, eventId }
 }
 
 /**
+ * True when the principal holds the required key at ANY scope. Used by list
+ * endpoints and by routes where the service performs the object-level check.
+ *
+ * @param {object} principal
+ * @param {string|string[]} required
+ * @param {{ mode?: 'all'|'any', globalOnly?: boolean }} [options]
+ */
+export function canAtAnyScope(principal, required, { mode = 'all', globalOnly = false } = {}) {
+  if (!principal) return false;
+  if (principal.isSuperAdmin) return true;
+
+  const requiredList = Array.isArray(required) ? required : [required];
+  const matches = (granted) =>
+    mode === 'any'
+      ? requiredList.some((key) => hasPermission(granted, key))
+      : hasPermission(granted, requiredList);
+
+  if (matches(principal.globalPermissions)) return true;
+  if (globalOnly) return false;
+
+  for (const granted of principal.departmentPermissions.values()) if (matches(granted)) return true;
+  for (const granted of principal.eventPermissions.values()) if (matches(granted)) return true;
+  return false;
+}
+
+/**
  * List the department ids a department role is bound to for a key.
  * Used by list endpoints to constrain queries to in-scope departments.
  */
