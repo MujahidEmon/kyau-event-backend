@@ -1,10 +1,7 @@
--- Constraints and extensions Prisma's schema DSL cannot express.
--- Applied as part of the initial migration. See docs/ERD.md §7 and §13.
---
--- Order matters: extensions first.
-
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
-CREATE EXTENSION IF NOT EXISTS citext;
+-- Constraints Prisma's schema DSL cannot express.
+-- Appended to the END of the initial migration (tables already exist).
+-- Extensions live in prisma/sql/init_extensions.sql (prepended).
+-- See docs/ERD.md §7 and §13.
 
 -- Duplicate-active-registration prevention (ERD §7).
 -- Only one non-terminal registration per (event, user).
