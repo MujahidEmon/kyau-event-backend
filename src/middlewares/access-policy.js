@@ -44,14 +44,27 @@ async function resolveTargetDepartmentId(req) {
     return req.params.id;
   }
 
+  // /events/:id — the event's own department
+  if (req.params.id && /events/.test(path)) {
+    const event = await prisma.event.findUnique({
+      where: { id: req.params.id },
+      select: { departmentId: true },
+    });
+    return event?.departmentId;
+  }
+
   return undefined;
 }
 
 /** Resolve the event a target resource belongs to, from the request. */
 async function resolveTargetEventId(req) {
   const prisma = getPrisma();
+  const path = req.baseUrl || req.path || '';
 
   if (req.params.eventId) return req.params.eventId;
+
+  // /events/:id — the event itself
+  if (req.params.id && /events/.test(path)) return req.params.id;
 
   if (req.params.registrationId) {
     const reg = await prisma.registration.findUnique({

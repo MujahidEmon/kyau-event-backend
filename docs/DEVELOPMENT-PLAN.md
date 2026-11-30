@@ -76,7 +76,7 @@ All `TODO`. Order follows the plan above.
 - [x] Prompt 11 — Users & departments (profile read/update, scoped listing/filtering, status, role assign/revoke, department CRUD, audit, provisioning) — **tests green**
 
 ### Phase 3 — Events & registration
-- [ ] Prompt 12 — Event categories & events
+- [x] Prompt 12 — Event categories & events (categories allow-list, CRUD, lifecycle, approval/publish/cancel/complete/archive, discovery, history) — **tests green; approval policy D-5 and publish D-22 reported**
 - [ ] Prompt 13 — Registration — **concurrency gate**
 
 ### Phase 4 — Manual payments

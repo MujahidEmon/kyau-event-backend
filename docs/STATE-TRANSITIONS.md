@@ -52,6 +52,25 @@ Every transition below must be enforced **in the service layer** against an expl
 
 **Illegal examples (→ `409`):** `DRAFT → PUBLISHED`, `REJECTED → PUBLISHED`, `PUBLISHED → DRAFT`, `ARCHIVED → anything`.
 
+### 1.3.1 Implementation (Prompt 12)
+
+Implemented in `src/modules/events/events.constants.js` (`EVENT_TRANSITIONS`)
+and enforced in `transitionEvent()`. Added guards beyond the table:
+
+- `complete` requires `now >= endAt` → `422 event_not_ended`.
+- `publish` requires title/description/venue and `endAt` in the future →
+  `422 event_incomplete` / `422 event_window_invalid`.
+
+**Approval policy blocker (D-5).** No role is granted `event:approve` or
+`event:reject` because the approver role is undecided. The endpoints exist but,
+outside Super Admin, are **denied (403)**. Only Super Admin can approve/reject
+today. Resolve D-5 to grant the approver role (Department Admin is the proposed
+default).
+
+**Publish authority (D-22).** Organizers are not granted `event:publish`; only
+Department Admin and Super Admin may publish after approval. Confirm D-22 if
+organizers should publish their own events.
+
 ### 1.4 Registration-window changes
 
 Not a status transition. `PATCH /events/{id}/registration-window` mutates timestamps while `PUBLISHED`; must keep `registrationOpenAt < registrationCloseAt <= startAt`. Disallowed once `COMPLETED`/`CANCELLED`/`ARCHIVED`.

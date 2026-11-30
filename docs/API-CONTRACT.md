@@ -341,6 +341,30 @@ Validation highlights:
 
 ---
 
+### 6.4 Implementation notes (Prompt 12 — implemented)
+
+| Endpoint | Status | Notes |
+|---|---|---|
+| `GET /events` | implemented | Public: always `PUBLISHED` + `PUBLIC`. Filters: `q`, `categoryId`, `departmentId`, `startAfter`, `startBefore`, `availability=has_capacity`; sort allow-list; paginated. |
+| `GET /events/manage/list` | implemented | Scoped management listing (department ∪ event assignments). **Must be registered before `/:id`.** |
+| `GET /events/{id}` | implemented | Public when `PUBLISHED`+`PUBLIC`; otherwise 404 unless in scope. |
+| `GET /events/{id}/status-history` | implemented | Paginated; `event:read_dept` **or** `event:read_assigned`. |
+| `POST /events` | implemented | Organizer/Dept Admin within own department only; category must be active; slug generated uniquely. |
+| `PATCH /events/{id}` | implemented | Editable while `DRAFT`/`REJECTED`/`APPROVED`/`PUBLISHED`; dates/capacity locked once `registeredCount > 0` (`422 event_locked_after_registrations`, D-23). |
+| `submit` | implemented | `DRAFT`/`REJECTED` → `SUBMITTED`. |
+| `approve`/`reject` | **denied outside Super Admin** | D-5 unresolved — see STATE-TRANSITIONS §1.3.1. |
+| `publish` | implemented | Dept Admin/Super Admin; requires title/description/venue and future `endAt`. |
+| `cancel` | implemented | Requires reason; `DRAFT`/`SUBMITTED`/`PUBLISHED`. |
+| `complete` | implemented | `PUBLISHED` and `now >= endAt`, else `422 event_not_ended`. |
+| `archive` | implemented | From `COMPLETED`/`CANCELLED`; terminal. |
+| `PATCH /events/{id}/registration-window` | implemented | Only while `PUBLISHED`; keeps `open < close <= startAt`. |
+| `GET/POST/PATCH /event-categories` | implemented | Public list; only the six approved categories may be created (banned → `400`). |
+
+Every lifecycle transition writes an `event_status_history` row and an
+`audit_logs` entry inside the same transaction.
+
+---
+
 ## 7. Registration
 
 ### 7.1 Endpoints
