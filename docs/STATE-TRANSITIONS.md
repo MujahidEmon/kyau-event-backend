@@ -202,6 +202,50 @@ Both move together on review actions; the submission rows remain append-only his
 
 Every action appends a `payment_reviews` row (reviewer, decision, reason, timestamp). Resubmission creates a **new** submission; prior rows and decisions remain readable. Never `UPDATE` past submissions' evidence.
 
+### 3.7 Implementation (Prompt 15)
+
+Implemented in `src/modules/payments/payments.review.constants.js`
+(`PAYMENT_TRANSITIONS`) and `payments.review.service.js`.
+
+**Verifier authorization (requirement 1).** Enforced twice: the route requires
+`payment:verify`/`payment:reject`/`payment:request_resubmission`/`payment:add_note`,
+and the service independently requires an **`event_assignments` row of type
+`PAYMENT_VERIFIER` for that event** (or an explicit per-assignment override).
+A Department Admin is **not** a verifier by default (D-F) — verified by test.
+
+**Transactions (requirement 9).** Each decision runs in one `$transaction`:
+insert `payment_reviews` → update submission `status`/`reviewed_at` → update
+registration `paymentStatus` → **recalculate confirmation** → audit.
+
+**Confirmation recalculation (requirement 5).** `recalcConfirmation()` applies
+`isConfirmationSatisfied()` from the registration module. Only `VERIFIED`
+triggers it. It never un-confirms an existing `CONFIRMED` registration (that
+would be a separate explicit action). If the registration is still `PENDING`,
+payment becomes `VERIFIED` and the registration stays `PENDING` — the cascade
+happens later at registration approval. Asserted by test.
+
+**History (requirements 3 & 4).** `payment_reviews` is append-only; resubmission
+creates a new `payment_submissions` row. Prior evidence (`reference_normalized`,
+proof, decisions) is never overwritten. Asserted by test.
+
+**Free events (requirement 6).** A paid review on an event whose config has
+`isPaid = false` returns `422 free_event`. Free events use `WAIVED` and confirm
+through the registration path.
+
+**Refunds (requirement 7).** `POST /registrations/{id}/refunds` records a
+`refunds` row and sets `paymentStatus = REFUNDED`. It responds with
+`moneyMoved: false`; the platform never moves money. Only a `VERIFIED` payment
+can be refunded (`409` otherwise).
+
+**Refund authority (D-10).** `payment:record_refund` is held only by Super Admin,
+so refunds are Super-Admin-only until D-10 is decided.
+
+**Proof access (requirement 8).** Unchanged from Prompt 14: owner or assigned
+staff only, metadata only, `url: null`; staff proof access is audited.
+
+**Never automatic.** No response claims gateway/MFS verification. The only
+truthful claim is that a human verifier approved a manually submitted reference.
+
 ---
 
 ## 4. Ticket Lifecycle

@@ -81,7 +81,7 @@ All `TODO`. Order follows the plan above.
 
 ### Phase 4 — Manual payments
 - [x] Prompt 14 — Payment config & submission (config, method accounts, submission, proof upload, duplicate detection) — **tests green; review decisions are Prompt 15; D-A/D-C defaults reported**
-- [ ] Prompt 15 — Payment verification & refunds — **gate**
+- [x] Prompt 15 — Payment verification & refunds (verify/reject/resubmission/notes, assigned-verifier authz, confirmation cascade, record-only refunds) — **tests green; D-10 refund authority reported**
 
 ### Phase 5 — Tickets & attendance
 - [ ] Prompt 16 — Secure ticket generation
