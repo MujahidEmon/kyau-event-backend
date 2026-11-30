@@ -77,7 +77,7 @@ All `TODO`. Order follows the plan above.
 
 ### Phase 3 — Events & registration
 - [x] Prompt 12 — Event categories & events (categories allow-list, CRUD, lifecycle, approval/publish/cancel/complete/archive, discovery, history) — **tests green; approval policy D-5 and publish D-22 reported**
-- [ ] Prompt 13 — Registration — **concurrency gate**
+- [x] Prompt 13 — Registration (self-registration, form fields/validation, eligibility, capacity + concurrency, duplicate prevention, review, cancel, history) — **tests green; ticket issuance deferred to Prompt 16**
 
 ### Phase 4 — Manual payments
 - [ ] Prompt 14 — Payment config & submission

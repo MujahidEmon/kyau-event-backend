@@ -367,7 +367,29 @@ Every lifecycle transition writes an `event_status_history` row and an
 
 ## 7. Registration
 
-### 7.1 Endpoints
+### 7.0 Implementation notes (Prompt 13 — implemented)
+
+| Endpoint | Status | Notes |
+|---|---|---|
+| `POST /events/{eventId}/registrations` | implemented | User derived from token; `userId` in body → 400. Guards: published, window, audience eligibility, capacity (row lock), duplicate (partial unique index), form validation. |
+| `GET /events/{eventId}/registrations` | implemented | Staff only; paginated; filters `status`, `paymentStatus`, `q`; service returns 404 when out of scope. |
+| `GET /registrations/me` | implemented | Caller's own registrations only. |
+| `GET /registrations/{id}` | implemented | Owner or staff-in-scope; others → 404. |
+| `GET /registrations/{id}/status-history` | implemented | Paginated, chronological. |
+| `POST /registrations/{id}/approve` | implemented | `registration:approve`; cascades to `CONFIRMED` only when payment satisfied. |
+| `POST /registrations/{id}/reject` | implemented | Reason required (3–500); decrements `registeredCount`. |
+| `POST /registrations/{id}/cancel` | implemented | Self-cancel before `event.startAt`; decrements capacity. |
+| `POST /registrations/{id}/waitlist` | **501** | Waiting list not approved (D-B). |
+| `GET/POST/PATCH/DELETE /events/{eventId}/registration-form-fields` | implemented | Management requires `event:update`; delete blocked when answers exist (`409 field_has_answers`). |
+
+**Mount order matters:** `eventsRouter` is mounted before the event-scoped
+registration sub-router so `/events/:id` is not shadowed.
+
+**Status codes:** out-of-scope reads → 404; no capability at all → 403; invalid
+form → 422 `invalid_form`; capacity/duplicate → 409; closed window → 422
+`registration_closed`; event not published → 422.
+
+## 7.1 Endpoints
 
 | ID | Method & path | Purpose | Auth | Permission / scope | Success | Key errors |
 |---|---|---|---|---|---|---|

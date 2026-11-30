@@ -5,6 +5,7 @@ import { usersRouter } from '../modules/users/users.routes.js';
 import { departmentsRouter } from '../modules/departments/departments.routes.js';
 import { eventsRouter } from '../modules/events/events.routes.js';
 import { eventCategoriesRouter } from '../modules/event-categories/event-categories.routes.js';
+import { registrationsRouter, eventRegistrationsRouter } from '../modules/registrations/registrations.routes.js';
 
 export const apiRouter = Router();
 
@@ -13,4 +14,8 @@ apiRouter.use('/auth', authRouter);
 apiRouter.use('/users', usersRouter);
 apiRouter.use('/departments', departmentsRouter);
 apiRouter.use('/event-categories', eventCategoriesRouter);
+// eventsRouter first: it owns the bare `/events/:id` routes. The registration
+// sub-router only adds deeper paths and must not shadow event reads.
 apiRouter.use('/events', eventsRouter);
+apiRouter.use('/events', eventRegistrationsRouter);
+apiRouter.use('/registrations', registrationsRouter);

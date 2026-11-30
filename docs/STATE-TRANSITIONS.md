@@ -126,6 +126,42 @@ Evaluated in one place, inside the transaction that satisfies the second conditi
 
 `CONFIRMED → APPROVED`, `REJECTED → CONFIRMED`, `CANCELLED → anything`, double `approve`, `cancel` after `WITHDRAWN`.
 
+### 2.5 Implementation (Prompt 13)
+
+Implemented in `src/modules/registrations/registrations.constants.js`
+(`REGISTRATION_TRANSITIONS`, `isConfirmationSatisfied`) and enforced in the
+service.
+
+**Approval policy (D-6) — resolved at event level.** The approved mechanism is
+the per-event flag `events.requiresApproval`:
+- `true` → new registrations start `PENDING`; staff must approve.
+- `false` → new registrations start `APPROVED` and, being `WAIVED` on a free
+  event, immediately cascade to `CONFIRMED`.
+
+No global auto/review rule was invented.
+
+**Capacity concurrency.** `register()` issues `SELECT ... FOR UPDATE` on the
+event row inside the transaction, re-reads `registeredCount`/`capacity`, and
+increments the counter only when a slot exists. The partial unique index
+`registrations_active_unique` is the second guard against duplicate active
+registrations. Verified by a 6-concurrent-request test against capacity 2.
+
+**Waiting list (D-B)** — not approved; `POST /registrations/:id/waitlist`
+returns `501 feature_unavailable`. `WAITLISTED` remains a valid status but no
+path creates it.
+
+**Cancellation (D-17)** — implemented with the proposed default: self-cancel is
+allowed for `PENDING`/`APPROVED`/`CONFIRMED` before `event.startAt`; otherwise
+`422 cancellation_window_closed`. Cancellation decrements `registeredCount`.
+
+**Confirmation cascade** — confirmed only via `isConfirmationSatisfied()`:
+`status ∈ {APPROVED, CONFIRMED}` **and** `paymentStatus ∈ {VERIFIED, WAIVED}`.
+A paid-but-unpaid approved registration stays `APPROVED` (asserted by test).
+
+**Known gap — ticket issuance.** The cascade sets `CONFIRMED` but does **not**
+yet issue a ticket; the attendance/ticket module is Prompt 16. Until then
+`confirmedAt` is the authoritative signal that the confirmation rules were met.
+
 ---
 
 ## 3. Payment Lifecycle
