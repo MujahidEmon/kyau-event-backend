@@ -439,11 +439,14 @@ CREATE TABLE "attendance_records" (
 -- CreateTable
 CREATE TABLE "attendance_corrections" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
-    "attendance_id" UUID NOT NULL,
+    "attendance_id" UUID,
     "correction_type" TEXT NOT NULL,
     "reason" TEXT NOT NULL,
     "actor_id" UUID NOT NULL,
     "created_at" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "event_id" UUID NOT NULL,
+    "registration_id" UUID NOT NULL,
+    "snapshot" JSONB,
 
     CONSTRAINT "attendance_corrections_pkey" PRIMARY KEY ("id")
 );
@@ -748,6 +751,9 @@ CREATE INDEX "attendance_records_event_id_idx" ON "attendance_records"("event_id
 CREATE INDEX "attendance_corrections_attendance_id_created_at_idx" ON "attendance_corrections"("attendance_id", "created_at");
 
 -- CreateIndex
+CREATE INDEX "attendance_corrections_registration_id_idx" ON "attendance_corrections"("registration_id");
+
+-- CreateIndex
 CREATE INDEX "media_assets_owner_user_id_purpose_idx" ON "media_assets"("owner_user_id", "purpose");
 
 -- CreateIndex
@@ -934,7 +940,7 @@ ALTER TABLE "attendance_records" ADD CONSTRAINT "attendance_records_event_id_fke
 ALTER TABLE "attendance_records" ADD CONSTRAINT "attendance_records_checked_in_by_fkey" FOREIGN KEY ("checked_in_by") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "attendance_corrections" ADD CONSTRAINT "attendance_corrections_attendance_id_fkey" FOREIGN KEY ("attendance_id") REFERENCES "attendance_records"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "attendance_corrections" ADD CONSTRAINT "attendance_corrections_attendance_id_fkey" FOREIGN KEY ("attendance_id") REFERENCES "attendance_records"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "attendance_corrections" ADD CONSTRAINT "attendance_corrections_actor_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;

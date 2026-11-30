@@ -15,6 +15,7 @@ import {
 import { mediaRouter } from '../modules/media/media.routes.js';
 import { paymentReviewRouter, registrationRefundRouter } from '../modules/payments/payments.review.routes.js';
 import { registrationTicketRouter, ticketsRouter } from '../modules/attendance/tickets.routes.js';
+import { eventAttendanceRouter, attendanceRouter } from '../modules/attendance/attendance.routes.js';
 
 export const apiRouter = Router();
 
@@ -28,6 +29,7 @@ apiRouter.use('/event-categories', eventCategoriesRouter);
 apiRouter.use('/events', eventsRouter);
 apiRouter.use('/events', eventRegistrationsRouter);
 apiRouter.use('/events', eventPaymentsRouter);
+apiRouter.use('/events', eventAttendanceRouter);
 apiRouter.use('/registrations', registrationsRouter);
 apiRouter.use('/registrations', registrationPaymentsRouter);
 apiRouter.use('/registrations', registrationRefundRouter);
@@ -36,4 +38,5 @@ apiRouter.use('/payment-configs', paymentConfigRouter);
 apiRouter.use('/payment-submissions', paymentSubmissionsRouter);
 apiRouter.use('/payment-submissions', paymentReviewRouter);
 apiRouter.use('/tickets', ticketsRouter);
+apiRouter.use('/attendance', attendanceRouter);
 apiRouter.use('/media', mediaRouter);

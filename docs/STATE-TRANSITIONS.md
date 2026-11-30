@@ -328,6 +328,57 @@ Attendance is a record keyed uniquely by `registration_id` (one active attendanc
 
 Atomic one-shot claim; unique `attendance_records.registration_id`. Concurrent scans → exactly one succeeds; the rest `409 ticket_already_used`. Corrections never silently overwrite; every change is a new correction row + audit.
 
+### 5.3 Implementation (Prompt 17)
+
+Implemented in `src/modules/attendance/attendance.service.js`.
+
+**Window (D-28 default).** Check-in allowed from `event.startAt − 2h` to
+`event.endAt`, and only while the event is `PUBLISHED` or `COMPLETED`.
+Outside that → `422 checkin_window_closed` / `422 event_not_checkinable`.
+
+**Staff authorization (requirement 1).** Enforced twice: the route requires
+`attendance:checkin` / `attendance:manual_checkin`, and the service independently
+requires an `event_assignments` row **for that event** as `SCANNER` or
+`ORGANIZER`. A scanner assigned to event A gets `403` on event B. Plain volunteer
+or committee membership is not sufficient for manual check-in (D-26).
+
+**Atomic claim (requirement 8).** QR check-in performs a single statement:
+
+```sql
+UPDATE tickets SET used_at = now(), used_by = $staff
+ WHERE token_hash = $h AND used_at IS NULL AND status = 'ACTIVE'
+   AND event_id = $event
+ RETURNING id, registration_id
+```
+
+Zero rows means invalid / wrong-event / revoked / already-used. Verified with a
+6-way concurrent scan race (exactly one 200, one attendance row).
+
+**Wrong event.** A valid token from another event returns **404** (identical to
+an unknown token) so event membership is never disclosed.
+
+**Ordering.** The claim happens first; the registration is then verified to be
+`CONFIRMED` and in this event. If not, the transaction throws and the claim is
+rolled back — no partial state.
+
+**Manual fallback (requirement 6).** Requires SCANNER/ORGANIZER, a reason
+(5–300 chars), and is audited as `attendance.manual_checkin`. It marks the active
+ticket used so ticket and attendance stay consistent.
+
+**Response minimization (requirement 9).** Scanner responses contain only
+`attendanceId, registrationId, participantName, eventId, method, checkedInAt,
+status` — no email, phone, payment data, or token.
+
+**Correction history (requirement 7).** Append-only `attendance_corrections`.
+`UNDO` deletes the attendance record and resets the ticket's `used_at`/`used_by`
+(D-31), then the participant may be checked in again.
+
+**Schema correction (approved deviation).** `attendance_corrections.attendance_id`
+was a required FK with `onDelete: Cascade`, so an `UNDO` would delete the
+attendance row **and erase its own correction history**. Changed to a nullable FK
+with `onDelete: SetNull`, and added `event_id`, `registration_id`, and a `snapshot`
+so the correction record survives independently. See ERD §13.2.
+
 ---
 
 ## 6. User & Assignment States

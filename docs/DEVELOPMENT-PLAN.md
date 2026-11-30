@@ -85,7 +85,7 @@ All `TODO`. Order follows the plan above.
 
 ### Phase 5 — Tickets & attendance
 - [x] Prompt 16 — Secure ticket generation (256-bit opaque token, hash-at-rest, auto-issue on confirmation, owner retrieval, staff reissue, revocation) — **tests green; ticket schema corrected (partial unique index)**
-- [ ] Prompt 17 — QR check-in & manual attendance — **concurrency gate**
+- [x] Prompt 17 — QR check-in & manual attendance (atomic claim, event-scoped staff, window, corrections) — **tests green; correction-history schema fixed**
 
 ### Phase 6 — Supporting modules
 - [ ] Prompt 18 — Committee & task management (subset)

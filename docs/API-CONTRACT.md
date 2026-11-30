@@ -634,7 +634,44 @@ On `VERIFIED`, in the **same transaction**, evaluate the confirmation predicate 
 
 ## 9. Tickets & Attendance
 
-### 9.0 Implementation notes (Prompt 16 — tickets implemented)
+### 9.0 Implementation notes (Prompt 16/17 — implemented)
+
+| Endpoint | Status | Notes |
+|---|---|---|
+| `GET /registrations/{id}/ticket` | implemented | Owner only; 409 unless `CONFIRMED`; returns an opaque 256-bit token + `qrPayload`. Refreshes the active token in place on each retrieval. |
+| `POST /tickets/{ticketId}/reissue` | implemented | Staff with `event:update`; revokes the current ticket and issues a new one, preserving the reissue chain. |
+| `POST /events/{id}/attendance/check-in` | implemented | Body `{ token }`. Event-assigned `SCANNER`/`ORGANIZER` only. Atomic one-shot claim. |
+| `POST /events/{id}/attendance/manual` | implemented | Body `{ registrationId, reason }`. SCANNER/ORGANIZER only (D-26); audited. |
+| `GET /events/{id}/attendance` | implemented | Event staff or department admin; paginated; filter `method`, `q`. |
+| `POST /attendance/{id}/corrections` | implemented | Body `{ correctionType: UNDO\|REINSTATE\|EDIT, reason }`; append-only. |
+| `GET /attendance/me` | implemented | Caller's own attendance history. |
+
+**Check-in semantics.**
+
+| Condition | Response |
+|---|---|
+| Unknown token | `404 ticket_invalid` |
+| Token belongs to another event | `404` (same as unknown — no disclosure) |
+| Ticket revoked | `409 ticket_revoked` |
+| Ticket already used | `409 ticket_already_used` |
+| Registration not `CONFIRMED` | `409 registration_not_confirmed` |
+| Outside start−2h…end, or event not published/completed | `422 checkin_window_closed` / `422 event_not_checkinable` |
+| Caller not assigned to this event | `403` |
+| Already checked in (manual) | `409 already_checked_in` |
+
+**Concurrency.** `UPDATE tickets SET used_at=now(), used_by=$staff WHERE
+token_hash=$h AND used_at IS NULL AND status='ACTIVE' AND event_id=$event
+RETURNING …` plus unique `attendance_records.registration_id`. Verified with a
+6-way concurrent scan: exactly one success.
+
+**Scanner response minimization.** Only `attendanceId, registrationId,
+participantName, eventId, method, checkedInAt, status`.
+
+**Corrections.** `UNDO` deletes the attendance record and resets the ticket's
+`used_at`/`used_by`; the correction row survives (nullable FK + snapshot fields),
+and the participant may be checked in again.
+
+### 9.1 Endpoints
 
 Attendance check-in endpoints are **Prompt 17** and are not implemented yet.
 

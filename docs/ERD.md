@@ -848,6 +848,7 @@ The schema in `prisma/schema.prisma` implements this ERD. Where Prisma/PostgreSQ
 | 6 | `users.student_id` unique (partial, where not null) | `studentId String? @unique` | PostgreSQL treats multiple NULLs as distinct in a unique index, so this is already "unique where not null". |
 | 7 | `users.email` citext unique | `String @unique @db.Citext` | Matches ERD `citext`. |
 | 8 | `tickets.registration_id` unique (one active ticket per registration) | **Column `@unique` removed**; replaced by partial unique `tickets_active_unique (registration_id) WHERE status = 'ACTIVE'`. `Registration.ticket Ticket?` became `tickets Ticket[]`. | The approved reissue rule (§4.2 T-4) keeps the revoked row *and* adds a new active row for the same registration. A column-unique made reissue impossible. The partial index still guarantees at most one *active* ticket. Added in migration SQL (Prompt 16). |
+| 9 | `attendance_corrections.attendance_id` NOT NULL, cascade-deleted | Nullable FK with `onDelete: SetNull`; added `event_id`, `registration_id`, `snapshot` | `UNDO` deletes the attendance row, which cascaded away its own correction history. Snapshot fields keep the audit trail intact (Prompt 17). |
 
 ### 13.3 Constraints that live in raw SQL (`prisma/sql/init_constraints.sql`)
 

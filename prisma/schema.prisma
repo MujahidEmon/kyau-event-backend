@@ -719,16 +719,22 @@ model AttendanceRecord {
 
 model AttendanceCorrection {
   id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  attendanceId   String   @map("attendance_id") @db.Uuid
+  attendanceId   String?  @map("attendance_id") @db.Uuid
   correctionType String   @map("correction_type")
   reason         String
   actorId        String   @map("actor_id") @db.Uuid
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+  // Snapshot fields so the correction history survives the attendance row being
+  // removed by an UNDO (otherwise a cascade would erase its own audit trail).
+  eventId        String   @map("event_id") @db.Uuid
+  registrationId String   @map("registration_id") @db.Uuid
+  snapshot       Json?    @db.JsonB
 
-  attendance AttendanceRecord @relation(fields: [attendanceId], references: [id], onDelete: Cascade)
+  attendance AttendanceRecord? @relation(fields: [attendanceId], references: [id], onDelete: SetNull)
   actor      User             @relation(fields: [actorId], references: [id], onDelete: Restrict)
 
   @@index([attendanceId, createdAt])
+  @@index([registrationId])
   @@map("attendance_corrections")
 }
 
