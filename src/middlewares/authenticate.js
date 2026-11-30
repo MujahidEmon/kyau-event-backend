@@ -1,6 +1,7 @@
 import { getPrisma } from '../config/prisma.js';
 import { UnauthorizedError } from '../utils/app-error.js';
 import { verifyAccessToken } from '../modules/auth/token.service.js';
+import { resolvePrincipal } from '../modules/access-control/access-control.service.js';
 
 function extractBearer(req) {
   const header = req.headers.authorization;
@@ -58,8 +59,11 @@ export function authenticate() {
         departmentId: user.departmentId,
         tokenVersion: user.tokenVersion,
         roles: user.userRoles.map((ur) => ur.role.name),
-        permissions: [],
       };
+
+      // Resolve effective grants (role × department × event assignment ×
+      // committee). Authorization middleware consumes req.principal only.
+      req.principal = await resolvePrincipal(user.id);
 
       return next();
     } catch (err) {
@@ -89,8 +93,8 @@ export function optionalAuthenticate() {
           departmentId: user.departmentId,
           tokenVersion: user.tokenVersion,
           roles: [],
-          permissions: [],
         };
+        req.principal = await resolvePrincipal(user.id);
       }
     } catch {
       // ignore — optional

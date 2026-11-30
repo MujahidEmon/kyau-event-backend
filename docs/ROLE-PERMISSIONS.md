@@ -61,6 +61,22 @@ Permissions are `resource:action` keys (`permissions.key` in [ERD.md](ERD.md) §
 | `certificate` | `issue`, `revoke`, `read_self` (post-MVP) |
 | `feedback` | `submit_self`, `read_summary` (post-MVP) |
 
+### 3.1 Catalog additions `[PROPOSED, implemented]`
+
+Two keys were added during implementation because the matrix (§5) requires
+distinct actions the catalog accidentally merged. Documented here rather than
+silently introduced:
+
+| New key | Why | Replaces |
+|---|---|---|
+| `event:update` | E-07 (update published), E-08 (registration window), E-15 (sessions/speakers) are distinct from editing a draft. | — |
+| `payment:reject` | PV-02 (reject payment) is distinct from verify/resubmission. | — |
+
+**Implementation note:** the centralized catalog lives in
+`src/modules/access-control/permissions.constants.js`; role/assignment grants
+and the scope resolver live beside it. Controllers must reference permission
+keys only — never role names.
+
 ## 4. How to Read the Matrix (§5)
 
 Each row is one action. Columns:

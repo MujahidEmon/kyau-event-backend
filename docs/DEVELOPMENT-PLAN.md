@@ -72,7 +72,7 @@ All `TODO`. Order follows the plan above.
 
 ### Phase 2 — Auth & access control
 - [x] Prompt 09 — Authentication & sessions (login, refresh rotation + reuse detection, logout, password change, auth middleware, rate limits)
-- [ ] Prompt 10 — Authorization & scope enforcement — **gate**
+- [x] Prompt 10 — Authorization & scope enforcement (central permission catalog, role × department × event-assignment × committee resolver, `policy` middleware, deny-by-default) — **tests green**
 - [ ] Prompt 11 — Users & departments
 
 ### Phase 3 — Events & registration

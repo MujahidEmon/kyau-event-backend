@@ -16,16 +16,25 @@ export function permissionMatches(granted, required) {
   return false;
 }
 
+function toList(value) {
+  if (value === null || value === undefined) return [];
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'string') return [value];
+  // Accept any other iterable (e.g. Set).
+  if (typeof value[Symbol.iterator] === 'function') return [...value];
+  return [];
+}
+
 /** True when EVERY required key is satisfied by the granted list. */
 export function hasPermission(grantedList, required) {
-  const granted = Array.isArray(grantedList) ? grantedList : [];
-  const requiredList = Array.isArray(required) ? required : [required];
+  const granted = toList(grantedList);
+  const requiredList = toList(required);
   return requiredList.every((key) => granted.some((grantedKey) => permissionMatches(grantedKey, key)));
 }
 
 /** True when ANY of the required keys is satisfied by the granted list. */
 export function hasAnyPermission(grantedList, required) {
-  const granted = Array.isArray(grantedList) ? grantedList : [];
-  const requiredList = Array.isArray(required) ? required : [required];
+  const granted = toList(grantedList);
+  const requiredList = toList(required);
   return requiredList.some((key) => granted.some((grantedKey) => permissionMatches(grantedKey, key)));
 }

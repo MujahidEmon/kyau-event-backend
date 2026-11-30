@@ -249,7 +249,9 @@ export async function getProfile(userId) {
     throw new UnauthorizedError();
   }
   const roles = await loadRoles(prisma, userId);
-  return publicUser(user, roles);
+  const { resolvePrincipal, flattenPermissions } = await import('../access-control/access-control.service.js');
+  const principal = await resolvePrincipal(userId);
+  return { ...publicUser(user, roles), permissions: flattenPermissions(principal) };
 }
 
 export { publicUser, toSeconds };
