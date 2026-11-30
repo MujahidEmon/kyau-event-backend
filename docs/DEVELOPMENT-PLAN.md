@@ -1,0 +1,129 @@
+# Development Plan
+
+**Document role:** Milestones, task status, and the practical 10-day backend-first plan. **`PROJECT_CONTEXT.md` is the top-level source of truth** (§11–12).
+**Status:** Documentation phase. **No code implemented.** All implementation tasks below are `TODO`.
+
+**Labels:** `[CONFIRMED]` = from `PROJECT_CONTEXT.md` · `[PROPOSED]` = needs approval · `[OPEN]` = unresolved.
+
+---
+
+## 0. Current Status
+
+| Item | State |
+|---|---|
+| Documentation (this set) | ✅ In progress (Prompt 02) |
+| ERD (`docs/ERD.md`) | 🟡 Drafted — Prompt 03, **awaiting approval** |
+| API contract (`docs/API-CONTRACT.md`) | 🟡 Drafted — Prompt 05, **awaiting approval** |
+| Backend foundation | ✅ Prompt 06 — app, config, middleware, health, tests |
+| Prisma schema + migrations | 🟡 Prompt 07 — schema validated & client generated; **migrations NOT applied (no DATABASE_URL)** |
+| Any application code | ⬜ None |
+| Git repository | ⬜ Not initialized |
+| Database / Cloudinary credentials | ⬜ Not available `[OPEN]` |
+
+## 1. 10-Day Backend-First Plan `[PROPOSED — refined from §12]`
+
+The §12 baseline assumes ERD/architecture are done on Day 1. The prompt pack's own approval gates (ERD, permission matrix, API contract, schema) must each be reviewed, which is real elapsed time. This plan front-loads docs into Day 1 so gates don't stall code.
+
+| Day | Focus | Deliverable | Gate |
+|---|---|---|---|
+| **1** | Requirements resolution + docs | README, PRD, ARCHITECTURE, WORKFLOWS, ROLE-PERMISSIONS, DECISIONS; resolve blockers D-1,2,4,5,6,9 | **Docs approved** |
+| **1–2** | ERD + permission matrix + API contract (Prompts 03–05) | `docs/ERD.md` (Mermaid + data dictionary + indexes), final permission matrix, `docs/API-CONTRACT.md`, `docs/STATE-TRANSITIONS.md` | **Approve ERD → permissions → API contract** |
+| **2** | Foundation (Prompt 06) | package.json, app/server, env validation, pino, helmet, CORS, rate limit, `/api/v1/health`, error handling, test runner + health test | Review |
+| **2–3** | Prisma schema + migrations + seed (Prompt 07) | Models/enums/indexes, partial unique index SQL, idempotent seed (6 categories + roles), connection check | **Approve schema/migrations** |
+| **3** | Shared utilities (Prompt 08) | validate/authorize/error/pagination/response/audit helpers; unit tests | Review |
+| **3–4** | Auth + sessions (Prompt 09) | login/logout/refresh rotation/reuse detection/password change; auth middleware; rate limits | Security review |
+| **4** | Authorization + scope (Prompt 10) | `access-control` service, department/event scope enforcement, deny-by-default; allow/deny tests | **Review scope tests** |
+| **4–5** | Users + departments (Prompt 11) | profile, scoped listing, activation, role assignment, department CRUD; isolation tests | Review |
+| **5** | Categories + events (Prompt 12) | category list/seed, event CRUD, lifecycle, approval, publish, discovery/filters; lifecycle + access tests | Review |
+| **6** | Registrations (Prompt 13) | form fields/answers, eligibility, capacity, duplicate prevention, status history; **concurrency tests** | **Review concurrency tests** |
+| **6–7** | Payments config + submission (Prompt 14) | per-event config, submission, proof upload, dedup normalization; invalid/deadline/dup/ownership tests | Review |
+| **7** | Payment verification + refund records (Prompt 15) | verifier actions, transitions, history preservation, confirmation re-evaluation, refund records; permission + history tests | **Review history & permissions** |
+| **8** | Tickets + attendance (Prompts 16–17) | secure token issuance, QR check-in, manual fallback, corrections; **duplicate/concurrent scan tests** | **Review concurrency tests** |
+| **8–9** | Supporting: committees (subset), notifications (in-app), reports (basic), tours (foundation if time) | Prompts 18–21 | Review each |
+| **9** | Integration + security pass (Prompts 22–23) | severity-ranked findings, fixes only in approved scope, regression tests | Review |
+| **10** | Test-suite review + API docs + handover (Prompts 24–25) | full suite run with real numbers, OpenAPI matches code, README/env, implemented vs partial vs not-implemented | **Release gate** |
+| **10 (if time)** | Deployment readiness (Prompt 26) | env checklist, migration procedure, backup/restore checklist, rollback | Not production-ready without security + restore verification |
+
+## 2. Non-Negotiable Even If Slipping `[CONFIRMED]`
+
+Do **not** cut: authorization, payment history, capacity protection, duplicate check-in protection, audit trail.
+
+**Defer instead:** tour logistics, full committee workflows, certificates, feedback, push notifications, advanced analytics (§11.2).
+
+## 3. Minimum Viable Client-Proof `[CONFIRMED]`
+
+At least one real flow exercised end-to-end via Supertest integration test: **login → register → submit payment → verify → confirm → ticket → check-in**. Untested endpoints are not "done" (§11.1).
+
+## 4. Task Backlog (Prompt-mapped)
+
+All `TODO`. Order follows the plan above.
+
+### Phase 0 — Planning
+- [x] Prompt 01 — Project understanding report
+- [ ] Prompt 02 — Initial documentation (this deliverable)
+- [x] Prompt 03 — ERD drafted (`docs/ERD.md`) — **gate: awaiting approval**
+- [x] Prompt 04 — Detailed permission matrix drafted — **gate: awaiting approval**
+- [x] Prompt 05 — API contract + state transitions drafted (`docs/API-CONTRACT.md`, `docs/STATE-TRANSITIONS.md`) — **gate: awaiting approval**
+
+### Phase 1 — Foundation
+- [x] Prompt 06 — Backend foundation (app, config, middleware, health, tests)
+- [x] Prompt 07 — Prisma schema implemented, validated, client generated; migrations pending a `DATABASE_URL` — **gate: apply after DB available**
+- [x] Prompt 08 — Shared utilities & validation (validate, authorize, pagination, request-id, async-handler; tests)
+
+### Phase 2 — Auth & access control
+- [ ] Prompt 09 — Authentication & sessions
+- [ ] Prompt 10 — Authorization & scope enforcement — **gate**
+- [ ] Prompt 11 — Users & departments
+
+### Phase 3 — Events & registration
+- [ ] Prompt 12 — Event categories & events
+- [ ] Prompt 13 — Registration — **concurrency gate**
+
+### Phase 4 — Manual payments
+- [ ] Prompt 14 — Payment config & submission
+- [ ] Prompt 15 — Payment verification & refunds — **gate**
+
+### Phase 5 — Tickets & attendance
+- [ ] Prompt 16 — Secure ticket generation
+- [ ] Prompt 17 — QR check-in & manual attendance — **concurrency gate**
+
+### Phase 6 — Supporting modules
+- [ ] Prompt 18 — Committee & task management (subset)
+- [ ] Prompt 19 — Department tour foundation
+- [ ] Prompt 20 — Notifications & announcements (in-app)
+- [ ] Prompt 21 — Basic reports & exports
+
+### Phase 7 — Quality & release
+- [ ] Prompt 22 — End-to-end integration review
+- [ ] Prompt 23 — Security & authorization audit
+- [ ] Prompt 24 — Test-suite review
+- [ ] Prompt 25 — API documentation & handover
+- [ ] Prompt 26 — Deployment readiness (plan only; no deploy)
+
+## 5. Documentation Still Required (`PROJECT_CONTEXT.md` §13)
+
+| File | Status |
+|---|---|
+| `README.md` | ✅ Created (Prompt 02) |
+| `docs/PRD.md` | ✅ Created |
+| `docs/ARCHITECTURE.md` | ✅ Created |
+| `docs/WORKFLOWS.md` | ✅ Created |
+| `docs/ROLE-PERMISSIONS.md` | 🟡 Detailed matrix (Prompt 04) — awaiting approval |
+| `docs/DEVELOPMENT-PLAN.md` | ✅ This file |
+| `docs/DECISIONS.md` | ✅ Created |
+| `docs/ERD.md` | 🟡 Prompt 03 — drafted, awaiting approval |
+| `docs/API-CONTRACT.md` | 🟡 Prompt 05 — drafted, awaiting approval |
+| `docs/STATE-TRANSITIONS.md` | 🟡 Prompt 05 — drafted, awaiting approval |
+| `docs/CHANGELOG.md` | ⬜ Create at first code commit |
+
+## 6. Infrastructure Prerequisites `[OPEN]`
+
+These do not block docs but block later prompts:
+
+- **PostgreSQL** connection string — blocks Prompt 07 migrations and all integration tests.
+- **Cloudinary** credentials — blocks Prompt 14 (payment proof) and media.
+- **Git repository** — should be initialized before code; §14 git discipline assumes it exists.
+
+## 7. Definition of Done (`PROJECT_CONTEXT.md` §15)
+
+A feature is complete only when: business rules understood and documented; input validation exists; auth/authz enforced; constraints/transactions considered; success and failure handled; tests written **and run**; API docs updated; sensitive data protected; integrated with the app; limitations documented.

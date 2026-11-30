@@ -1,0 +1,175 @@
+# KYAU University Event & Seminar Management System — Backend API
+
+Backend REST API for the Khwaja Yunus Ali University (KYAU) event, seminar, workshop, conference, training, and department-tour management platform.
+
+> **Status: documentation phase.** This repository currently contains product documentation only. No application code, database schema, or dependencies exist yet. Do not treat any described endpoint or module as implemented.
+
+## Source of truth
+
+`PROJECT_CONTEXT.md` (repository root) is the **top-level product source of truth**. If this README or any file under `docs/` disagrees with `PROJECT_CONTEXT.md`, `PROJECT_CONTEXT.md` wins.
+
+Throughout the docs, items are labeled:
+
+| Label | Meaning |
+|---|---|
+| `[CONFIRMED]` | Stated as a requirement in `PROJECT_CONTEXT.md`. |
+| `[PROPOSED]` | A design proposal from the team/agent. **Not approved.** Needs product-owner review. |
+| `[OPEN]` | An unresolved decision. Blocks implementation on the affected area. Not to be guessed. |
+
+## What the system is
+
+Three clients share one backend:
+
+1. **Student / Participant mobile app** — React Native + Expo. Discover events, register, submit manual payment proof, display a QR ticket.
+2. **Admin & Organizer web dashboard** — Next.js. Create/approve/publish events, review registrations and payments, run check-in, view reports.
+3. **Shared backend REST API** — Express 5 under `/api/v1`. The single source of truth for authentication, authorization, event visibility, registration state, payment state, ticket validity, attendance, certificates, and audit records.
+
+The backend enforces all business rules. Clients are thin; no rule may exist only in a client.
+
+## Planned technology stack `[CONFIRMED]`
+
+| Concern | Choice |
+|---|---|
+| Runtime | Node.js |
+| Framework | Express.js 5 |
+| Language | JavaScript, ES Modules (no TypeScript) |
+| Database | PostgreSQL |
+| ORM | Prisma |
+| Validation | Zod |
+| Auth | JWT access tokens + refresh-token rotation |
+| Password hashing | Argon2id or bcrypt |
+| Logging | Pino (structured, redacted) |
+| Security middleware | Helmet, configurable CORS, rate limiting |
+| File storage | Cloudinary |
+| API docs | Swagger / OpenAPI |
+| Tests | Vitest + Supertest `[CONFIRMED: Vitest chosen]` |
+
+Architecture style: **modular monolith**, one PostgreSQL database. No microservices, Kubernetes, Redis, or queues unless a concrete requirement justifies them.
+
+## Repository layout
+
+```text
+kyau-event-backend/
+├── prisma/                 # schema, migrations, seed (not yet created — Prompt 07)
+├── src/
+│   ├── config/             # env validation, logger (prisma client & cloudinary later)
+│   ├── middlewares/        # error handling, rate limits, (authn/authz/validation later)
+│   ├── modules/            # one folder per business domain (empty until Prompt 09+)
+│   ├── routes/             # mounts /api/v1 (+ health)
+│   ├── utils/              # AppError, response helpers
+│   ├── app.js              # Express app assembly (no listen)
+│   └── server.js           # HTTP listener + graceful shutdown
+├── tests/                  # Vitest + Supertest
+├── docs/                   # project documentation
+├── eslint.config.js
+├── vitest.config.js
+├── .env.example            # placeholders only
+├── .gitignore
+├── package.json
+└── README.md
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full module boundaries.
+
+## Getting started
+
+**Requirements:** Node.js **≥ 20.12** (developed on Node 24), npm ≥ 10.
+
+```bash
+# 1. Install dependencies
+npm install
+
+# 2. Create your environment file (placeholders are safe defaults for local dev)
+cp .env.example .env      # Windows PowerShell: Copy-Item .env.example .env
+
+# 3. Run the API (auto-restarts on change)
+npm run dev
+# → http://localhost:4000/api/v1/health
+```
+
+### Available scripts
+
+| Script | Purpose |
+|---|---|
+| `npm run dev` | Start with `node --watch` (development) |
+| `npm start` | Start the server (production-style) |
+| `npm test` | Run the Vitest suite once |
+| `npm run test:watch` | Vitest in watch mode |
+| `npm run lint` | ESLint over the repo |
+| `npm run lint:fix` | ESLint with autofix |
+| `npm run prisma:generate` | Generate Prisma client (after schema exists) |
+| `npm run prisma:migrate` | Create/apply dev migrations |
+| `npm run prisma:deploy` | Apply migrations in CI/production |
+| `npm run prisma:studio` | Open Prisma Studio |
+| `npm run prisma:seed` | Run the seed script |
+
+### Environment variables
+
+Copy `.env.example` → `.env`. Values are placeholders; fill in real ones as each phase lands.
+
+| Variable | Required now | Notes |
+|---|---|---|
+| `NODE_ENV` | yes | `development` / `test` / `production` |
+| `PORT` | no | default `4000` |
+| `LOG_LEVEL` | no | pino level, default `info` |
+| `CORS_ORIGINS` | no | comma-separated origins, or `*` (dev only) |
+| `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | no | global rate limit |
+| `DATABASE_URL` | **Prompt 07** | PostgreSQL connection string |
+| `JWT_ACCESS_SECRET` / `JWT_ACCESS_TTL` | **Prompt 09** | auth |
+| `JWT_REFRESH_SECRET` / `JWT_REFRESH_TTL` | **Prompt 09** | auth |
+| `CLOUDINARY_*` | **Prompt 14** | media / payment proof |
+
+Environment is validated at boot by Zod (`src/config/env.js`); invalid values fail fast with a readable message and never print secrets.
+
+### API surface (implemented so far)
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/` | Service banner |
+| `GET` | `/api/v1/health` | Liveness check (no DB dependency yet) |
+
+All responses use the envelope `{ success, message, data, meta }`; errors use `{ success: false, message, code, errors? }`.
+
+### Database setup
+
+Not yet active. Requires PostgreSQL and a `DATABASE_URL`; the Prisma schema and migrations arrive in Prompt 07. Until then, health checks do **not** touch a database.
+
+### Testing
+
+```bash
+npm test
+# → 8 files, 49 tests (health, readiness, validation, authorization, pagination,
+#   permissions, request-id/error-handling, environment validation)
+```
+
+Tests run against the assembled Express app via Supertest; no external services required at this stage.
+
+Never commit `.env` or any real secret.
+
+## Documentation index
+
+| Document | Purpose |
+|---|---|
+| [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) | **Top-level product source of truth.** |
+| [docs/PRD.md](docs/PRD.md) | Product requirements, scope, MVP vs post-MVP. |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Modules, layers, boundaries, technical decisions. |
+| [docs/WORKFLOWS.md](docs/WORKFLOWS.md) | Event, registration, payment, ticket, check-in workflows and state machines. |
+| [docs/ROLE-PERMISSIONS.md](docs/ROLE-PERMISSIONS.md) | Role scopes and the permission matrix. |
+| [docs/ERD.md](docs/ERD.md) | Proposed data model (ERD, data dictionary, constraints). |
+| [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | Proposed REST endpoints, validation, errors, pagination. |
+| [docs/STATE-TRANSITIONS.md](docs/STATE-TRANSITIONS.md) | Legal state transitions and concurrency/idempotency rules. |
+| [docs/DEVELOPMENT-PLAN.md](docs/DEVELOPMENT-PLAN.md) | Milestones, tasks, and current status. |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log: confirmed, proposed, open. |
+| [AI_AGENT_PROMPT_PACK.md](AI_AGENT_PROMPT_PACK.md) | Step-by-step build prompts and approval gates. |
+
+Additional docs required by `PROJECT_CONTEXT.md` §13 and still to be created: `docs/ERD.md`, `docs/API-CONTRACT.md`, `docs/CHANGELOG.md`, `docs/STATE-TRANSITIONS.md` (see DEVELOPMENT-PLAN).
+
+## Working rules for contributors and AI agents `[CONFIRMED]`
+
+- Read `PROJECT_CONTEXT.md` before changing anything.
+- Work only on the requested scope; prefer small, reviewable changes.
+- Do not invent university policies, payment rules, or role permissions. If unclear, stop and ask.
+- Do not silently change the database schema, business rules, or API contracts.
+- Enforce authorization on the server; never rely on client-side checks.
+- Never claim a test passed unless it was actually run and passed.
+- Keep this documentation aligned with what is actually implemented.

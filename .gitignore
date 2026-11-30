@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+
+# Environment & secrets — NEVER commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Test & coverage output
+coverage/
+.nyc_output/
+test-results/
+
+# Build output
+dist/
+build/
+
+# Prisma generated artifacts that should not be committed
+prisma/*.db
+prisma/*.db-journal
+
+# Uploaded / private files (must live in managed storage, not the repo)
+uploads/
+tmp/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Tool caches
+.eslintcache
+.vitest/

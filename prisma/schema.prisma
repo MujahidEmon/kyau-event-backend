@@ -1,0 +1,915 @@
+// Prisma schema for the KYAU University Event & Seminar Management System.
+// Source of truth: PROJECT_CONTEXT.md, docs/ERD.md, docs/ROLE-PERMISSIONS.md.
+// Deviations from the ERD are documented in docs/ERD.md §13 and are intentional.
+//
+// NOTE: PostgreSQL partial unique indexes and CHECK constraints cannot be
+// expressed in the Prisma schema DSL. They live in the migration SQL
+// (prisma/migrations/.../migration.sql) — see docs/ERD.md §7 and §13.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums (docs/ERD.md §6)
+// ---------------------------------------------------------------------------
+
+enum UserStatus {
+  PENDING
+  ACTIVE
+  INACTIVE
+}
+
+enum DepartmentStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum RoleScope {
+  GLOBAL
+  DEPARTMENT
+  EVENT
+  SELF
+}
+
+enum AssignmentType {
+  ORGANIZER
+  PAYMENT_VERIFIER
+  COMMITTEE_LEAD
+  COMMITTEE_MEMBER
+  VOLUNTEER
+  SCANNER
+}
+
+enum EventStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+  PUBLISHED
+  CANCELLED
+  COMPLETED
+  ARCHIVED
+}
+
+enum EventVisibility {
+  PUBLIC
+  PRIVATE
+}
+
+enum EventAudience {
+  UNIVERSITY
+  DEPARTMENT
+  DEPARTMENT_AND_GUESTS
+}
+
+enum FieldType {
+  TEXT
+  TEXTAREA
+  NUMBER
+  DATE
+  SELECT
+  MULTISELECT
+  CHECKBOX
+  FILE
+}
+
+enum RegistrationStatus {
+  PENDING
+  APPROVED
+  CONFIRMED
+  REJECTED
+  WAITLISTED
+  CANCELLED
+  WITHDRAWN
+}
+
+enum PaymentStatus {
+  UNPAID
+  WAIVED
+  SUBMITTED
+  UNDER_REVIEW
+  VERIFIED
+  REJECTED
+  RESUBMISSION_REQUIRED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  BKASH
+  NAGAD
+  ROCKET
+  OTHER_MFS
+  BANK
+}
+
+enum ReviewDecision {
+  VERIFY
+  REJECT
+  REQUEST_RESUBMISSION
+}
+
+enum RefundStatus {
+  RECORDED
+  PROCESSED
+}
+
+enum TicketStatus {
+  ACTIVE
+  REVOKED
+  USED
+}
+
+enum AttendanceMethod {
+  QR
+  MANUAL
+}
+
+enum CommitteeType {
+  ORGANIZING
+  REGISTRATION
+  TRANSPORT
+  FINANCE
+  HOSPITALITY
+  DISCIPLINE
+  MEDIA
+  DECORATION
+  TECHNICAL
+  RECEPTION
+  CULTURAL
+  VOLUNTEER
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  BLOCKED
+  DONE
+}
+
+enum MediaPurpose {
+  EVENT_COVER
+  PAYMENT_PROOF
+  REGISTRATION_DOCUMENT
+  SPEAKER_PHOTO
+  OTHER
+}
+
+// ---------------------------------------------------------------------------
+// Identity, roles, departments, assignments (ERD §2.1)
+// ---------------------------------------------------------------------------
+
+model Department {
+  id        String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String           @unique
+  code      String           @unique
+  status    DepartmentStatus @default(ACTIVE)
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime         @updatedAt @map("updated_at") @db.Timestamptz
+
+  users     User[]
+  events    Event[]
+  userRoles UserRole[]
+
+  @@index([status])
+  @@map("departments")
+}
+
+model User {
+  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fullName     String     @map("full_name")
+  email        String     @unique @db.Citext
+  studentId    String?    @unique @map("student_id")
+  phone        String?
+  passwordHash String     @map("password_hash")
+  departmentId String?    @map("department_id") @db.Uuid
+  status       UserStatus @default(PENDING)
+  tokenVersion Int        @default(0) @map("token_version")
+  lastLoginAt  DateTime?  @map("last_login_at") @db.Timestamptz
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz
+
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  userRoles                UserRole[]
+  refreshTokens            RefreshToken[]
+  passwordResetTokens      PasswordResetToken[]
+  createdEvents            Event[]                    @relation("EventCreator")
+  approvedEvents           Event[]                    @relation("EventApprover")
+  assignments              EventAssignment[]
+  registrations            Registration[]
+  committeeMemberships     CommitteeMember[]
+  assignedTasks            CommitteeTask[]
+  usedTickets              Ticket[]                   @relation("TicketUsedBy")
+  attendanceCheckedIn      AttendanceRecord[]
+  attendanceCorrections    AttendanceCorrection[]
+  mediaAssets              MediaAsset[]
+  notifications            Notification[]
+  announcements            Announcement[]
+  auditLogs                AuditLog[]
+  recordedRefunds          Refund[]
+  paymentReviews           PaymentReview[]
+  eventStatusChanges       EventStatusHistory[]
+  registrationStatusChanges RegistrationStatusHistory[]
+
+  @@index([departmentId])
+  @@index([status])
+  @@map("users")
+}
+
+model Role {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name        String    @unique
+  description String?
+  scopeType   RoleScope @map("scope_type")
+  isSystem    Boolean   @default(true) @map("is_system")
+
+  userRoles       UserRole[]
+  rolePermissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id       String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  resource String
+  action   String
+  key      String @unique
+
+  rolePermissions RolePermission[]
+
+  @@unique([resource, action])
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @map("role_id") @db.Uuid
+  permissionId String @map("permission_id") @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+// Deviation from ERD: ERD proposed composite PK (user_id, role_id, department_id),
+// but department_id is nullable (null = global grant) and PostgreSQL PK columns
+// must be NOT NULL. Implemented as surrogate id PK + unique(user_id, role_id,
+// department_id). A partial unique index enforcing one GLOBAL grant
+// (department_id IS NULL) is added in migration SQL — see docs/ERD.md §13.
+model UserRole {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  roleId       String   @map("role_id") @db.Uuid
+  departmentId String?  @map("department_id") @db.Uuid
+  assignedById String?  @map("assigned_by") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role       Role        @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId, departmentId])
+  @@index([roleId])
+  @@index([departmentId])
+  @@map("user_roles")
+}
+
+model RefreshToken {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  tokenHash    String    @unique @map("token_hash")
+  familyId     String    @map("family_id") @db.Uuid
+  expiresAt    DateTime  @map("expires_at") @db.Timestamptz
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz
+  replacedById String?   @unique @map("replaced_by_id") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  replacedBy   RefreshToken? @relation("TokenRotation", fields: [replacedById], references: [id], onDelete: SetNull)
+  replaces     RefreshToken? @relation("TokenRotation")
+
+  @@index([userId, familyId])
+  @@map("refresh_tokens")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz
+  usedAt    DateTime? @map("used_at") @db.Timestamptz
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+model EventAssignment {
+  id                 String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId            String         @map("event_id") @db.Uuid
+  userId             String         @map("user_id") @db.Uuid
+  assignmentType     AssignmentType @map("assignment_type")
+  permissionsOverride Json?         @map("permissions_override") @db.JsonB
+  assignedById       String?        @map("assigned_by") @db.Uuid
+  createdAt          DateTime       @default(now()) @map("created_at") @db.Timestamptz
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, userId, assignmentType])
+  @@index([userId])
+  @@index([eventId])
+  @@map("event_assignments")
+}
+
+// ---------------------------------------------------------------------------
+// Events (ERD §2.2)
+// ---------------------------------------------------------------------------
+
+model EventCategory {
+  id           String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name         String  @unique
+  slug         String  @unique
+  isActive     Boolean @default(true) @map("is_active")
+  displayOrder Int     @default(0) @map("display_order")
+
+  events Event[]
+
+  @@map("event_categories")
+}
+
+model Event {
+  id                  String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  title               String
+  slug                String          @unique
+  description         String
+  categoryId          String          @map("category_id") @db.Uuid
+  departmentId        String          @map("department_id") @db.Uuid
+  createdById         String          @map("created_by") @db.Uuid
+  status              EventStatus     @default(DRAFT)
+  visibility          EventVisibility @default(PRIVATE)
+  audience            EventAudience   @default(UNIVERSITY)
+  venue               String?
+  timezone            String          @default("Asia/Dhaka")
+  startAt             DateTime        @map("start_at") @db.Timestamptz
+  endAt               DateTime        @map("end_at") @db.Timestamptz
+  registrationOpenAt  DateTime        @map("registration_open_at") @db.Timestamptz
+  registrationCloseAt DateTime        @map("registration_close_at") @db.Timestamptz
+  capacity            Int
+  registeredCount     Int             @default(0) @map("registered_count")
+  requiresApproval    Boolean         @map("requires_approval")
+  coverMediaId        String?         @map("cover_media_id") @db.Uuid
+  contactEmail        String?         @map("contact_email") @db.Citext
+  contactPhone        String?         @map("contact_phone")
+  approvedById        String?         @map("approved_by") @db.Uuid
+  approvedAt          DateTime?       @map("approved_at") @db.Timestamptz
+  publishedAt         DateTime?       @map("published_at") @db.Timestamptz
+  createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+
+  category   EventCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  department Department    @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  createdBy  User          @relation("EventCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  approvedBy User?         @relation("EventApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  coverMedia MediaAsset?   @relation("EventCover", fields: [coverMediaId], references: [id], onDelete: SetNull)
+
+  statusHistory      EventStatusHistory[]
+  assignments        EventAssignment[]
+  sessions           EventSession[]
+  speakers           EventSpeaker[]
+  formFields         RegistrationFormField[]
+  registrations     Registration[]
+  paymentConfig      EventPaymentConfig?
+  tickets            Ticket[]
+  attendanceRecords  AttendanceRecord[]
+  committees         Committee[]
+  tourDetails        TourDetails?
+  announcements      Announcement[]
+
+  @@index([status, departmentId])
+  @@index([categoryId])
+  @@index([startAt])
+  @@index([visibility, status])
+  @@map("events")
+}
+
+model EventStatusHistory {
+  id         String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId    String      @map("event_id") @db.Uuid
+  fromStatus EventStatus? @map("from_status")
+  toStatus   EventStatus  @map("to_status")
+  actorId    String      @map("actor_id") @db.Uuid
+  reason     String?
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  actor User  @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([eventId, createdAt])
+  @@map("event_status_history")
+}
+
+model EventSession {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId     String   @map("event_id") @db.Uuid
+  title       String
+  description String?
+  startAt     DateTime @map("start_at") @db.Timestamptz
+  endAt       DateTime @map("end_at") @db.Timestamptz
+  venue       String?
+  orderIndex  Int      @default(0) @map("order_index")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  event          Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  eventSpeakers  EventSpeaker[]
+
+  @@index([eventId, orderIndex])
+  @@map("event_sessions")
+}
+
+model Speaker {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name          String
+  designation   String?
+  organization  String?
+  bio           String?
+  photoMediaId  String?  @map("photo_media_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  photo         MediaAsset?    @relation("SpeakerPhoto", fields: [photoMediaId], references: [id], onDelete: SetNull)
+  eventSpeakers EventSpeaker[]
+
+  @@map("speakers")
+}
+
+// Deviation from ERD: ERD proposed a composite PK including a nullable
+// session_id, which PostgreSQL cannot enforce (PK columns are NOT NULL).
+// Implemented as a surrogate id PK + unique (event_id, speaker_id).
+model EventSpeaker {
+  id        String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId   String @map("event_id") @db.Uuid
+  speakerId String @map("speaker_id") @db.Uuid
+  sessionId String? @map("session_id") @db.Uuid
+
+  event   Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  speaker Speaker       @relation(fields: [speakerId], references: [id], onDelete: Cascade)
+  session EventSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@unique([eventId, speakerId])
+  @@index([speakerId])
+  @@index([sessionId])
+  @@map("event_speakers")
+}
+
+// ---------------------------------------------------------------------------
+// Registration (ERD §2.3)
+// ---------------------------------------------------------------------------
+
+model RegistrationFormField {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId    String    @map("event_id") @db.Uuid
+  label      String
+  fieldType  FieldType @map("field_type")
+  isRequired Boolean   @default(false) @map("is_required")
+  options    Json?     @db.JsonB
+  orderIndex Int       @default(0) @map("order_index")
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  event   Event                @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  answers RegistrationAnswer[]
+
+  @@index([eventId, orderIndex])
+  @@map("registration_form_fields")
+}
+
+model Registration {
+  id             String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId        String             @map("event_id") @db.Uuid
+  userId         String             @map("user_id") @db.Uuid
+  status         RegistrationStatus @default(PENDING)
+  paymentStatus  PaymentStatus      @default(UNPAID) @map("payment_status")
+  registeredAt   DateTime           @map("registered_at") @db.Timestamptz
+  confirmedAt    DateTime?          @map("confirmed_at") @db.Timestamptz
+  cancelledAt    DateTime?          @map("cancelled_at") @db.Timestamptz
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz
+
+  event     Event    @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  answers   RegistrationAnswer[]
+  documents RegistrationDocument[]
+  history   RegistrationStatusHistory[]
+  payments  PaymentSubmission[]
+  refunds   Refund[]
+  ticket    Ticket?
+  attendance AttendanceRecord?
+
+  // Partial unique index (event_id, user_id) WHERE status active lives in
+  // migration SQL — see docs/ERD.md §7.
+  @@index([eventId, status])
+  @@index([userId])
+  @@index([paymentStatus])
+  @@map("registrations")
+}
+
+model RegistrationAnswer {
+  id             String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  registrationId String  @map("registration_id") @db.Uuid
+  formFieldId    String  @map("form_field_id") @db.Uuid
+  value          String?
+  valueJson      Json?   @map("value_json") @db.JsonB
+
+  registration Registration          @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  formField    RegistrationFormField @relation(fields: [formFieldId], references: [id], onDelete: Restrict)
+
+  @@unique([registrationId, formFieldId])
+  @@map("registration_answers")
+}
+
+model RegistrationDocument {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  registrationId String   @map("registration_id") @db.Uuid
+  mediaId        String   @map("media_id") @db.Uuid
+  documentType   String?  @map("document_type")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  media        MediaAsset   @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+
+  @@index([registrationId])
+  @@map("registration_documents")
+}
+
+model RegistrationStatusHistory {
+  id             String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  registrationId String              @map("registration_id") @db.Uuid
+  fromStatus     RegistrationStatus? @map("from_status")
+  toStatus       RegistrationStatus  @map("to_status")
+  actorId        String?             @map("actor_id") @db.Uuid
+  reason         String?
+  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz
+
+  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  actor        User?        @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([registrationId, createdAt])
+  @@map("registration_status_history")
+}
+
+// ---------------------------------------------------------------------------
+// Payments (ERD §2.4)
+// ---------------------------------------------------------------------------
+
+model EventPaymentConfig {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId         String   @unique @map("event_id") @db.Uuid
+  isPaid          Boolean  @map("is_paid")
+  feeAmount       Decimal  @default(0) @map("fee_amount") @db.Decimal(12, 2)
+  currency        String   @default("BDT") @db.Char(3)
+  paymentDeadline DateTime? @map("payment_deadline") @db.Timestamptz
+  proofRequired   Boolean  @default(true) @map("proof_required")
+  instructions    String?
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  event   Event                 @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  methods PaymentMethodAccount[]
+
+  @@map("event_payment_configs")
+}
+
+model PaymentMethodAccount {
+  id               String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  configId         String        @map("config_id") @db.Uuid
+  method           PaymentMethod
+  receiverAccount  String        @map("receiver_account")
+  accountType      String?       @map("account_type")
+  isEnabled        Boolean       @default(true) @map("is_enabled")
+  instructions     String?
+
+  config EventPaymentConfig @relation(fields: [configId], references: [id], onDelete: Cascade)
+
+  @@unique([configId, method])
+  @@map("payment_method_accounts")
+}
+
+model PaymentSubmission {
+  id                  String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  registrationId      String        @map("registration_id") @db.Uuid
+  method              PaymentMethod
+  amount              Decimal       @db.Decimal(12, 2)
+  senderAccount       String?       @map("sender_account")
+  receiverAccount     String?       @map("receiver_account")
+  referenceRaw        String        @map("reference_raw")
+  referenceNormalized String        @map("reference_normalized")
+  paidAt              DateTime?     @map("paid_at") @db.Timestamptz
+  proofMediaId        String?       @map("proof_media_id") @db.Uuid
+  note                String?
+  status              PaymentStatus @default(SUBMITTED)
+  submittedAt         DateTime      @map("submitted_at") @db.Timestamptz
+  reviewedAt          DateTime?     @map("reviewed_at") @db.Timestamptz
+
+  registration Registration    @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  proof        MediaAsset?     @relation("PaymentProof", fields: [proofMediaId], references: [id], onDelete: SetNull)
+  reviews      PaymentReview[]
+  refunds      Refund[]
+
+  // Duplicate-reference unique index is BLOCKED on decision D-A (scope:
+  // global / per-event / per-participant). Do not create it until resolved.
+  @@index([registrationId])
+  @@index([status])
+  @@index([method, referenceNormalized])
+  @@map("payment_submissions")
+}
+
+model PaymentReview {
+  id           String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  submissionId String         @map("submission_id") @db.Uuid
+  reviewerId   String         @map("reviewer_id") @db.Uuid
+  decision     ReviewDecision
+  reason       String?
+  note         String?
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz
+
+  submission PaymentSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  reviewer   User              @relation(fields: [reviewerId], references: [id], onDelete: Restrict)
+
+  @@index([submissionId, createdAt])
+  @@map("payment_reviews")
+}
+
+model Refund {
+  id             String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  registrationId String       @map("registration_id") @db.Uuid
+  submissionId   String?      @map("submission_id") @db.Uuid
+  amount         Decimal      @db.Decimal(12, 2)
+  reason         String?
+  status         RefundStatus @default(RECORDED)
+  recordedById   String       @map("recorded_by") @db.Uuid
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  registration Registration       @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  submission   PaymentSubmission? @relation(fields: [submissionId], references: [id], onDelete: SetNull)
+  recordedBy   User               @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([registrationId])
+  @@map("refunds")
+}
+
+// ---------------------------------------------------------------------------
+// Tickets & attendance (ERD §2.5)
+// ---------------------------------------------------------------------------
+
+model Ticket {
+  id             String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  registrationId String       @unique @map("registration_id") @db.Uuid
+  eventId        String       @map("event_id") @db.Uuid
+  tokenHash      String       @unique @map("token_hash")
+  status         TicketStatus @default(ACTIVE)
+  issuedAt       DateTime     @map("issued_at") @db.Timestamptz
+  usedAt         DateTime?    @map("used_at") @db.Timestamptz
+  usedById       String?      @map("used_by") @db.Uuid
+  revokedAt      DateTime?    @map("revoked_at") @db.Timestamptz
+  reissuedFromId String?      @unique @map("reissued_from_id") @db.Uuid
+
+  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  event        Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  usedBy       User?        @relation("TicketUsedBy", fields: [usedById], references: [id], onDelete: SetNull)
+  reissuedFrom Ticket?      @relation("TicketReissue", fields: [reissuedFromId], references: [id], onDelete: SetNull)
+  reissuedTo   Ticket?      @relation("TicketReissue")
+
+  @@index([eventId])
+  @@index([status])
+  @@map("tickets")
+}
+
+model AttendanceRecord {
+  id             String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  registrationId String           @unique @map("registration_id") @db.Uuid
+  eventId        String           @map("event_id") @db.Uuid
+  method         AttendanceMethod
+  checkedInById  String           @map("checked_in_by") @db.Uuid
+  checkedInAt    DateTime         @map("checked_in_at") @db.Timestamptz
+  createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz
+
+  registration Registration          @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  event        Event                 @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  checkedInBy  User                  @relation(fields: [checkedInById], references: [id], onDelete: Restrict)
+  corrections  AttendanceCorrection[]
+
+  @@index([eventId])
+  @@map("attendance_records")
+}
+
+model AttendanceCorrection {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  attendanceId   String   @map("attendance_id") @db.Uuid
+  correctionType String   @map("correction_type")
+  reason         String
+  actorId        String   @map("actor_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  attendance AttendanceRecord @relation(fields: [attendanceId], references: [id], onDelete: Cascade)
+  actor      User             @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([attendanceId, createdAt])
+  @@map("attendance_corrections")
+}
+
+// ---------------------------------------------------------------------------
+// Media (ERD §2.6)
+// ---------------------------------------------------------------------------
+
+model MediaAsset {
+  id                String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerUserId       String       @map("owner_user_id") @db.Uuid
+  purpose           MediaPurpose
+  cloudinaryPublicId String      @map("cloudinary_public_id")
+  resourceType      String       @map("resource_type")
+  format            String?
+  bytes             Int
+  isPrivate         Boolean      @default(true) @map("is_private")
+  createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  owner User @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
+
+  eventCovers           Event[]                @relation("EventCover")
+  speakerPhotos         Speaker[]              @relation("SpeakerPhoto")
+  registrationDocuments RegistrationDocument[]
+  paymentProofs         PaymentSubmission[]    @relation("PaymentProof")
+
+  @@index([ownerUserId, purpose])
+  @@map("media_assets")
+}
+
+// ---------------------------------------------------------------------------
+// Committees (ERD §2.7)
+// ---------------------------------------------------------------------------
+
+model Committee {
+  id          String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId     String        @map("event_id") @db.Uuid
+  type        CommitteeType
+  name        String?
+  description String?
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz
+
+  event   Event             @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  members CommitteeMember[]
+  tasks   CommitteeTask[]
+
+  @@index([eventId])
+  @@map("committees")
+}
+
+model CommitteeMember {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  committeeId     String   @map("committee_id") @db.Uuid
+  userId          String   @map("user_id") @db.Uuid
+  roleInCommittee String   @default("MEMBER") @map("role_in_committee")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  committee Committee @relation(fields: [committeeId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([committeeId, userId])
+  @@index([userId])
+  @@map("committee_members")
+}
+
+model CommitteeTask {
+  id          String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  committeeId String     @map("committee_id") @db.Uuid
+  title       String
+  description String?
+  assigneeId  String?    @map("assignee_id") @db.Uuid
+  dueAt       DateTime?  @map("due_at") @db.Timestamptz
+  status      TaskStatus @default(TODO)
+  notes       String?
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime   @updatedAt @map("updated_at") @db.Timestamptz
+
+  committee Committee @relation(fields: [committeeId], references: [id], onDelete: Cascade)
+  assignee  User?     @relation(fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  @@index([committeeId, status])
+  @@index([assigneeId])
+  @@map("committee_tasks")
+}
+
+// ---------------------------------------------------------------------------
+// Tours (foundation) (ERD §2.8)
+// ---------------------------------------------------------------------------
+
+model TourDetails {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId           String   @unique @map("event_id") @db.Uuid
+  destination       String
+  description       String?
+  consentRequired   Boolean  @default(false) @map("consent_required")
+  supervisorName    String?  @map("supervisor_name")
+  supervisorContact String?  @map("supervisor_contact")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  event   Event                @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  items   TourItineraryItem[]
+  groups  TourGroup[]
+
+  @@map("tour_details")
+}
+
+model TourItineraryItem {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tourId     String    @map("tour_id") @db.Uuid
+  orderIndex Int       @default(0) @map("order_index")
+  startAt    DateTime? @map("start_at") @db.Timestamptz
+  activity   String
+  location   String?
+
+  tour TourDetails @relation(fields: [tourId], references: [id], onDelete: Cascade)
+
+  @@index([tourId, orderIndex])
+  @@map("tour_itinerary_items")
+}
+
+model TourGroup {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tourId      String   @map("tour_id") @db.Uuid
+  name        String
+  capacity    Int?
+  vehicleInfo String?  @map("vehicle_info")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  tour TourDetails @relation(fields: [tourId], references: [id], onDelete: Cascade)
+
+  @@index([tourId])
+  @@map("tour_groups")
+}
+
+// ---------------------------------------------------------------------------
+// Notifications (ERD §2.9)
+// ---------------------------------------------------------------------------
+
+model Notification {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  type      String
+  title     String
+  body      String
+  data      Json?     @db.JsonB
+  readAt    DateTime? @map("read_at") @db.Timestamptz
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+model Announcement {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId     String   @map("event_id") @db.Uuid
+  title       String
+  body        String
+  createdById String   @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  event     Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  createdBy User  @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([eventId, createdAt])
+  @@map("announcements")
+}
+
+// ---------------------------------------------------------------------------
+// Audit (ERD §2.10)
+// ---------------------------------------------------------------------------
+
+model AuditLog {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorId       String?  @map("actor_id") @db.Uuid
+  action        String
+  targetType    String   @map("target_type")
+  targetId      String?  @map("target_id") @db.Uuid
+  beforeSummary Json?    @map("before_summary") @db.JsonB
+  afterSummary  Json?    @map("after_summary") @db.JsonB
+  outcome       String
+  ip            String?  @db.Inet
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([targetType, targetId])
+  @@index([actorId, createdAt])
+  @@index([action])
+  @@map("audit_logs")
+}
