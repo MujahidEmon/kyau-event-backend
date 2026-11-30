@@ -8,6 +8,7 @@ import {
 } from '../../utils/app-error.js';
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
+import { issueTicket } from '../attendance/tickets.service.js';
 import {
   canRegistrationTransition,
   initialStatusFor,
@@ -224,6 +225,7 @@ export async function register(userId, eventId, input) {
         select: SELECT,
       });
       await writeHistory(tx, registration.id, 'APPROVED', 'CONFIRMED', null);
+      await issueTicket(tx, registration.id, { actorId: userId });
       registration = confirmed;
     }
 
@@ -365,6 +367,11 @@ export async function reviewRegistration(principal, id, action, { reason = null,
     await writeHistory(tx, id, reg.status, action === 'approve' ? 'APPROVED' : 'REJECTED', principal.userId, reason);
     if (status === 'CONFIRMED') {
       await writeHistory(tx, id, 'APPROVED', 'CONFIRMED', principal.userId);
+      // Issue the ticket within the same confirmation transaction.
+      const existing = await tx.ticket.findFirst({ where: { registrationId: id, status: 'ACTIVE' }, select: { id: true } });
+      if (!existing) {
+        await issueTicket(tx, id, { actorId: principal.userId, ip });
+      }
     }
     await recordAudit(
       { actorId: principal.userId, action: `registration.${action}`, targetType: 'registration', targetId: id, before: { status: reg.status }, after: { status, reason }, ip },
@@ -401,6 +408,11 @@ export async function cancelRegistration(userId, id, { reason = null } = {}) {
       select: SELECT,
     });
     await tx.event.update({ where: { id: reg.eventId }, data: { registeredCount: { decrement: 1 } } });
+    // Revoke any active ticket for this registration.
+    await tx.ticket.updateMany({
+      where: { registrationId: id, status: { in: ['ACTIVE', 'USED'] } },
+      data: { status: 'REVOKED', revokedAt: new Date() },
+    });
     await writeHistory(tx, id, reg.status, 'CANCELLED', userId, reason);
     await recordAudit(
       { actorId: userId, action: 'registration.cancel', targetType: 'registration', targetId: id, before: { status: reg.status }, reason },

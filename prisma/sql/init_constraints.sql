@@ -41,6 +41,12 @@ ALTER TABLE refunds
 ALTER TABLE media_assets
   ADD CONSTRAINT media_assets_bytes_positive_check CHECK (bytes > 0);
 
+-- One ACTIVE ticket per registration (STATE-TRANSITIONS §4.2 T-4). A revoked
+-- ticket may coexist with the replacement active ticket for a reissue chain.
+CREATE UNIQUE INDEX IF NOT EXISTS tickets_active_unique
+  ON tickets (registration_id)
+  WHERE status = 'ACTIVE';
+
 -- NOTE: The duplicate-payment-reference unique index is intentionally NOT
 -- created here. Its scope (global / per-event / per-participant) is open
 -- decision D-A and must be resolved before it is added. See docs/DECISIONS.md.

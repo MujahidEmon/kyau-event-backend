@@ -847,6 +847,7 @@ The schema in `prisma/schema.prisma` implements this ERD. Where Prisma/PostgreSQ
 | 5 | `tickets.reissued_from_id`, `refresh_tokens.replaced_by_id` are `…` (nullable) | Added `@unique` | Prisma enforces one-to-one for these self-relations; semantically each token/ticket is replaced at most once. |
 | 6 | `users.student_id` unique (partial, where not null) | `studentId String? @unique` | PostgreSQL treats multiple NULLs as distinct in a unique index, so this is already "unique where not null". |
 | 7 | `users.email` citext unique | `String @unique @db.Citext` | Matches ERD `citext`. |
+| 8 | `tickets.registration_id` unique (one active ticket per registration) | **Column `@unique` removed**; replaced by partial unique `tickets_active_unique (registration_id) WHERE status = 'ACTIVE'`. `Registration.ticket Ticket?` became `tickets Ticket[]`. | The approved reissue rule (§4.2 T-4) keeps the revoked row *and* adds a new active row for the same registration. A column-unique made reissue impossible. The partial index still guarantees at most one *active* ticket. Added in migration SQL (Prompt 16). |
 
 ### 13.3 Constraints that live in raw SQL (`prisma/sql/init_constraints.sql`)
 

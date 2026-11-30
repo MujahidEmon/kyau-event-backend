@@ -634,6 +634,28 @@ On `VERIFIED`, in the **same transaction**, evaluate the confirmation predicate 
 
 ## 9. Tickets & Attendance
 
+### 9.0 Implementation notes (Prompt 16 — tickets implemented)
+
+Attendance check-in endpoints are **Prompt 17** and are not implemented yet.
+
+| Endpoint | Status | Notes |
+|---|---|---|
+| `GET /registrations/{id}/ticket` | implemented | Owner only; 409 unless `CONFIRMED`; returns an opaque 256-bit token + `qrPayload` (identical). Refreshes the active token in place on each retrieval. |
+| `POST /tickets/{ticketId}/reissue` | implemented | Staff with `event:update`; revokes the current ticket and issues a new one, preserving the reissue chain. |
+
+**Payload safety.** The QR payload is the opaque token only — no student id,
+phone, email, event title, fee, or payment data. Only `sha256(token)` is stored
+(`token_hash`); it never appears in a response. Tests assert the payload matches
+no PII pattern and that responses contain neither `tokenHash` nor personal data.
+
+**Issuance rule.** Tickets are issued only when a registration becomes
+`CONFIRMED`, inside the same transaction. Free auto-approved registrations,
+staff approvals with satisfied payment, and payment-verification cascades all
+issue a ticket. `PENDING`/`REJECTED`/cancelled registrations get none.
+
+**Status codes:** unconfirmed → `409 registration_not_confirmed`; non-owner →
+`404`; non-staff reissue → `403`; revoked reissue → `409 ticket_revoked`.
+
 ### 9.1 Endpoints
 
 | ID | Method & path | Purpose | Auth | Permission / scope | Success | Key errors |

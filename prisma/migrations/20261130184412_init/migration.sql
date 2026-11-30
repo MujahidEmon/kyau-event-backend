@@ -724,9 +724,6 @@ CREATE INDEX "payment_reviews_submission_id_created_at_idx" ON "payment_reviews"
 CREATE INDEX "refunds_registration_id_idx" ON "refunds"("registration_id");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "tickets_registration_id_key" ON "tickets"("registration_id");
-
--- CreateIndex
 CREATE UNIQUE INDEX "tickets_token_hash_key" ON "tickets"("token_hash");
 
 -- CreateIndex
@@ -737,6 +734,9 @@ CREATE INDEX "tickets_event_id_idx" ON "tickets"("event_id");
 
 -- CreateIndex
 CREATE INDEX "tickets_status_idx" ON "tickets"("status");
+
+-- CreateIndex
+CREATE INDEX "tickets_registration_id_idx" ON "tickets"("registration_id");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "attendance_records_registration_id_key" ON "attendance_records"("registration_id");
@@ -1021,6 +1021,12 @@ ALTER TABLE refunds
 -- Media byte size positive (ERD §2.6).
 ALTER TABLE media_assets
   ADD CONSTRAINT media_assets_bytes_positive_check CHECK (bytes > 0);
+
+-- One ACTIVE ticket per registration (STATE-TRANSITIONS §4.2 T-4). A revoked
+-- ticket may coexist with the replacement active ticket for a reissue chain.
+CREATE UNIQUE INDEX IF NOT EXISTS tickets_active_unique
+  ON tickets (registration_id)
+  WHERE status = 'ACTIVE';
 
 -- NOTE: The duplicate-payment-reference unique index is intentionally NOT
 -- created here. Its scope (global / per-event / per-participant) is open

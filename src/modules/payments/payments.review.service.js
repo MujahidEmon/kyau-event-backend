@@ -3,6 +3,7 @@ import { ConflictError, ForbiddenError, NotFoundError, UnprocessableError } from
 import { recordAudit } from '../audit-logs/audit.service.js';
 import { canPaymentTransition, DECISION_ACTION } from './payments.review.constants.js';
 import { isConfirmationSatisfied } from '../registrations/registrations.constants.js';
+import { issueTicket } from '../attendance/tickets.service.js';
 
 /**
  * Re-evaluate registration confirmation after a payment decision.
@@ -34,6 +35,14 @@ async function recalcConfirmation(tx, registrationId) {
     await tx.registrationStatusHistory.create({
       data: { registrationId, fromStatus: 'APPROVED', toStatus: 'CONFIRMED', actorId: null, reason: 'payment_verified' },
     });
+    // Issue the ticket as part of the same confirmation transaction.
+    const existingActive = await tx.ticket.findFirst({
+      where: { registrationId, status: 'ACTIVE' },
+      select: { id: true },
+    });
+    if (!existingActive) {
+      await issueTicket(tx, registrationId, { actorId: null });
+    }
     return updated;
   }
   return reg;

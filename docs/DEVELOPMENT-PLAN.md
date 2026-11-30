@@ -84,7 +84,7 @@ All `TODO`. Order follows the plan above.
 - [x] Prompt 15 — Payment verification & refunds (verify/reject/resubmission/notes, assigned-verifier authz, confirmation cascade, record-only refunds) — **tests green; D-10 refund authority reported**
 
 ### Phase 5 — Tickets & attendance
-- [ ] Prompt 16 — Secure ticket generation
+- [x] Prompt 16 — Secure ticket generation (256-bit opaque token, hash-at-rest, auto-issue on confirmation, owner retrieval, staff reissue, revocation) — **tests green; ticket schema corrected (partial unique index)**
 - [ ] Prompt 17 — QR check-in & manual attendance — **concurrency gate**
 
 ### Phase 6 — Supporting modules
