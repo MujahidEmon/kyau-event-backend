@@ -80,7 +80,7 @@ All `TODO`. Order follows the plan above.
 - [x] Prompt 13 — Registration (self-registration, form fields/validation, eligibility, capacity + concurrency, duplicate prevention, review, cancel, history) — **tests green; ticket issuance deferred to Prompt 16**
 
 ### Phase 4 — Manual payments
-- [ ] Prompt 14 — Payment config & submission
+- [x] Prompt 14 — Payment config & submission (config, method accounts, submission, proof upload, duplicate detection) — **tests green; review decisions are Prompt 15; D-A/D-C defaults reported**
 - [ ] Prompt 15 — Payment verification & refunds — **gate**
 
 ### Phase 5 — Tickets & attendance

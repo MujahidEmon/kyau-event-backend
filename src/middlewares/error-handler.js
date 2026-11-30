@@ -29,6 +29,25 @@ export function errorHandler(err, req, res, _next) {
     status = 413;
     code = 'payload_too_large';
     message = 'Request body is too large';
+  } else if (err?.code === 'LIMIT_FILE_SIZE' || err?.code === 'UNSUPPORTED_FILE_TYPE') {
+    status = 400;
+    code = 'validation_error';
+    message = 'Invalid upload';
+    details = [
+      {
+        field: 'file',
+        code: err.code === 'LIMIT_FILE_SIZE' ? 'file_too_large' : 'unsupported_file_type',
+        message:
+          err.code === 'LIMIT_FILE_SIZE'
+            ? 'File exceeds the 5MB limit'
+            : 'Unsupported file type. Allowed: JPEG, PNG, WebP, PDF.',
+      },
+    ];
+  } else if (Array.isArray(err?.validationErrors)) {
+    status = 400;
+    code = 'validation_error';
+    message = 'Validation failed';
+    details = err.validationErrors;
   }
 
   const logLevel = status >= 500 ? 'error' : 'warn';

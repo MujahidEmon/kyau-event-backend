@@ -6,6 +6,13 @@ import { departmentsRouter } from '../modules/departments/departments.routes.js'
 import { eventsRouter } from '../modules/events/events.routes.js';
 import { eventCategoriesRouter } from '../modules/event-categories/event-categories.routes.js';
 import { registrationsRouter, eventRegistrationsRouter } from '../modules/registrations/registrations.routes.js';
+import {
+  eventPaymentsRouter,
+  paymentConfigRouter,
+  registrationPaymentsRouter,
+  paymentSubmissionsRouter,
+} from '../modules/payments/payments.routes.js';
+import { mediaRouter } from '../modules/media/media.routes.js';
 
 export const apiRouter = Router();
 
@@ -15,7 +22,12 @@ apiRouter.use('/users', usersRouter);
 apiRouter.use('/departments', departmentsRouter);
 apiRouter.use('/event-categories', eventCategoriesRouter);
 // eventsRouter first: it owns the bare `/events/:id` routes. The registration
-// sub-router only adds deeper paths and must not shadow event reads.
+// and payment sub-routers only add deeper paths and must not shadow event reads.
 apiRouter.use('/events', eventsRouter);
 apiRouter.use('/events', eventRegistrationsRouter);
+apiRouter.use('/events', eventPaymentsRouter);
 apiRouter.use('/registrations', registrationsRouter);
+apiRouter.use('/registrations', registrationPaymentsRouter);
+apiRouter.use('/payment-configs', paymentConfigRouter);
+apiRouter.use('/payment-submissions', paymentSubmissionsRouter);
+apiRouter.use('/media', mediaRouter);

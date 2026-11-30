@@ -475,8 +475,50 @@ Errors: `400`, `403`, `404` (event), `409` (`duplicate_registration`/`capacity_e
 
 ## 8. Manual Payments & Verification
 
-### 8.1 Endpoints
+### 8.0 Implementation notes (Prompt 14 — implemented)
 
+Configuration and participant submission are implemented. **Review decisions
+(verify/reject/resubmission) are the next prompt** — those endpoints are not
+live yet.
+
+| Endpoint | Status | Notes |
+|---|---|---|
+| `GET /events/{id}/payment-config` | implemented | `payment:configure` or `payment:read_assigned`; 404 when out of scope. |
+| `PUT /events/{id}/payment-config` | implemented | Paid event requires `feeAmount > 0`; free requires `0`; BDT only. Setting free converts `UNPAID` registrations to `WAIVED`. |
+| `POST /events/{id}/payment-config/method-accounts` | implemented | Upsert per `(config, method)`; methods `BKASH/NAGAD/ROCKET/OTHER_MFS/BANK`. |
+| `DELETE /payment-configs/{configId}/method-accounts/{accountId}` | implemented | — |
+| `POST /registrations/{id}/payments` | implemented | Owner only; paid event; window open; method enabled; exact amount; proof if required; duplicate reference. |
+| `GET /registrations/{id}/payments` | implemented | Owner or staff; full submission history (append-only). |
+| `GET /events/{id}/payment-submissions` | implemented | Staff only; paginated. |
+| `GET /payment-submissions/{id}` | implemented | Owner or staff. |
+| `GET /payment-submissions/{id}/proof` | implemented | Owner or staff; **metadata only, `url: null`** — no public link. Staff access audited. |
+| `POST /media/uploads` | implemented | `multipart/form-data` (`file`, `purpose`); JPEG/PNG/WebP/PDF, ≤5MB; stored privately. |
+
+**Substantive status codes:** wrong owner → 404; method not enabled → 422
+`payment_method_unavailable`; amount ≠ fee → 422 `amount_mismatch`; window
+closed → 422 `payment_window_closed`; proof missing → 422 `proof_required`;
+same-reference duplicate → 409 `duplicate_payment_reference`; free event → 422
+`not_paid_event`; bad upload → 400.
+
+**Approved decisions honoured, open ones not invented:**
+- **D-C (amount):** default **exact match** enforced. Change here if partial
+  payments are wanted.
+- **D-A (reference dedup scope):** unresolved. Implemented as an **event-wide**
+  lookup with **no unique index** (see `payments.reference.js`), so the scope can
+  be narrowed later without a wrong schema constraint. Same method+reference in
+  the same event → 409; the same reference on a *different* method is flagged in
+  the audit log rather than blocked (provider formats differ).
+- **D-D (proof required):** per-event `proofRequired` drives it.
+- **D-10 (refunds):** not implemented (next prompt).
+- Never claims automatic MFS verification; a submission records
+  `reviewRequired: true`.
+
+**File storage caveat.** Without Cloudinary credentials (D-I), uploads use a
+**local development provider** that writes to a temp directory and returns
+`storage: 'local-dev'` with `url: null`. Production refuses this path
+(`config/cloudinary.js`). Set `CLOUDINARY_*` to store privately for real.
+
+### 8.1 Endpoints
 | ID | Method & path | Purpose | Auth | Permission / scope | Success | Key errors |
 |---|---|---|---|---|---|---|
 | PY-01 | `GET /events/{eventId}/payment-config` | Read config | Required | P-01 / E-13 | `200` | 403, 404 |
