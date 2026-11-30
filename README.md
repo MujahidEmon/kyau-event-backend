@@ -126,7 +126,13 @@ Environment is validated at boot by Zod (`src/config/env.js`); invalid values fa
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/` | Service banner |
-| `GET` | `/api/v1/health` | Liveness check (no DB dependency yet) |
+| `GET` | `/api/v1/health` | Liveness check |
+| `GET` | `/api/v1/health/ready` | Readiness check (DB) |
+| `POST` | `/api/v1/auth/login` | Authenticate, issue access + refresh tokens |
+| `POST` | `/api/v1/auth/refresh` | Rotate refresh token (reuse detection) |
+| `POST` | `/api/v1/auth/logout` | Revoke refresh-token family |
+| `GET` | `/api/v1/auth/me` | Current identity + roles |
+| `POST` | `/api/v1/auth/password/change` | Change own password (revokes tokens) |
 
 All responses use the envelope `{ success, message, data, meta }`; errors use `{ success: false, message, code, errors? }`.
 

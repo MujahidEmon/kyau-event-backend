@@ -71,7 +71,7 @@ All `TODO`. Order follows the plan above.
 - [x] Prompt 08 — Shared utilities & validation (validate, authorize, pagination, request-id, async-handler; tests)
 
 ### Phase 2 — Auth & access control
-- [ ] Prompt 09 — Authentication & sessions
+- [x] Prompt 09 — Authentication & sessions (login, refresh rotation + reuse detection, logout, password change, auth middleware, rate limits)
 - [ ] Prompt 10 — Authorization & scope enforcement — **gate**
 - [ ] Prompt 11 — Users & departments
 

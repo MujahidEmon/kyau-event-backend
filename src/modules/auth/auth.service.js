@@ -1,0 +1,255 @@
+import { env } from '../../config/env.js';
+import { getPrisma } from '../../config/prisma.js';
+import { logger } from '../../config/logger.js';
+import { ConflictError, UnauthorizedError, ValidationError } from '../../utils/app-error.js';
+import { generateOpaqueToken, hashToken, newId } from '../../utils/crypto.js';
+import { hashPassword, verifyPassword } from '../../utils/password.js';
+import { signAccessToken } from './token.service.js';
+
+const BCRYPT_ROUNDS = 12;
+// A dummy hash lets failed lookups take roughly the same time as real ones,
+// reducing user-enumeration via timing.
+const DUMMY_HASH = '$2a$12$C6UzMDM.H6dfI/f/IKcEe.x9nUqAc0u0pNqyL6jX6zGQ1eZx5R7By';
+
+function toSeconds(ttl) {
+  // Accepts "15m", "7d", "900s", or a number of seconds.
+  if (typeof ttl === 'number') return ttl;
+  const match = /^(\d+)([smhd])$/.exec(String(ttl).trim());
+  if (!match) return Number.parseInt(ttl, 10) || 0;
+  const value = Number.parseInt(match[1], 10);
+  const unit = { s: 1, m: 60, h: 3600, d: 86400 }[match[2]];
+  return value * unit;
+}
+
+function refreshExpiry(ttl = env.JWT_REFRESH_TTL) {
+  return new Date(Date.now() + toSeconds(ttl) * 1000);
+}
+
+function publicUser(user, roles = []) {
+  return {
+    id: user.id,
+    fullName: user.fullName,
+    email: user.email,
+    studentId: user.studentId,
+    status: user.status,
+    department: user.department ? { id: user.department.id, name: user.department.name, code: user.department.code } : null,
+    roles,
+  };
+}
+
+/**
+ * Authenticate by email or studentId. Returns a signed access token (raw) and
+ * a persisted refresh token (raw returned once; hash stored).
+ */
+export async function login({ email, studentId, password }) {
+  const prisma = getPrisma();
+
+  const user = await prisma.user.findFirst({
+    where: email ? { email: email.toLowerCase() } : { studentId },
+  });
+
+  if (!user) {
+    // Equalize timing with a throwaway comparison.
+    await verifyPassword(password, DUMMY_HASH).catch(() => {});
+    throw new UnauthorizedError('Invalid credentials');
+  }
+
+  const passwordOk = await verifyPassword(password, user.passwordHash);
+  if (!passwordOk) {
+    throw new UnauthorizedError('Invalid credentials');
+  }
+
+  if (user.status !== 'ACTIVE') {
+    // Same generic message to avoid leaking account state.
+    throw new UnauthorizedError('Invalid credentials');
+  }
+
+  const accessToken = signAccessToken({ userId: user.id, tokenVersion: user.tokenVersion });
+  const refreshToken = await issueRefreshToken(prisma, user.id);
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { lastLoginAt: new Date() },
+  });
+
+  const roles = await loadRoles(prisma, user.id);
+
+  return {
+    accessToken,
+    refreshToken: refreshToken.token,
+    accessExpiresIn: toSeconds(env.JWT_ACCESS_TTL),
+    refreshExpiresAt: refreshToken.expiresAt,
+    user: publicUser(user, roles),
+  };
+}
+
+async function issueRefreshToken(prisma, userId, familyId = newId()) {
+  const token = generateOpaqueToken(48);
+  const record = await prisma.refreshToken.create({
+    data: {
+      userId,
+      tokenHash: hashToken(token),
+      familyId,
+      expiresAt: refreshExpiry(),
+    },
+  });
+  return { token, id: record.id, familyId, expiresAt: record.expiresAt };
+}
+
+/**
+ * Rotate a refresh token.
+ *
+ * - Unknown token → 401.
+ * - Expired/revoked/reused token → revoke the whole family and 401
+ *   (reuse detection: a rotated token presented again means theft).
+ * - Otherwise revoke the old row, link it to the replacement, issue a new pair.
+ */
+export async function refresh(presentedToken) {
+  const prisma = getPrisma();
+  const tokenHash = hashToken(presentedToken);
+
+  const stored = await prisma.refreshToken.findUnique({
+    where: { tokenHash },
+    include: { user: true },
+  });
+
+  if (!stored) {
+    throw new UnauthorizedError('Invalid refresh token');
+  }
+
+  const isReused = stored.revokedAt !== null || stored.replacedById !== null;
+  const isExpired = stored.expiresAt.getTime() <= Date.now();
+
+  if (isReused || isExpired) {
+    // Revoke the entire family to contain a possible token theft.
+    await prisma.refreshToken.updateMany({
+      where: { familyId: stored.familyId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    logger.warn({ userId: stored.userId, familyId: stored.familyId }, 'refresh_token_reuse_detected');
+    if (isReused) {
+      throw new ConflictError('Refresh token has been revoked', 'refresh_token_reused');
+    }
+    throw new UnauthorizedError('Refresh token expired');
+  }
+
+  if (stored.user.status !== 'ACTIVE') {
+    throw new UnauthorizedError('Invalid refresh token');
+  }
+
+  // Rotate atomically: create the replacement (hash of a new raw token), then
+  // revoke the presented token and link it to its replacement.
+  const rawToken = generateOpaqueToken(48);
+  const rotated = await prisma.$transaction(async (tx) => {
+    const created = await tx.refreshToken.create({
+      data: {
+        userId: stored.userId,
+        tokenHash: hashToken(rawToken),
+        familyId: stored.familyId,
+        expiresAt: refreshExpiry(),
+      },
+    });
+
+    await tx.refreshToken.update({
+      where: { id: stored.id },
+      data: { revokedAt: new Date(), replacedById: created.id },
+    });
+
+    return created;
+  });
+
+  const accessToken = signAccessToken({
+    userId: stored.userId,
+    tokenVersion: stored.user.tokenVersion,
+  });
+
+  return {
+    accessToken,
+    refreshToken: rawToken,
+    accessExpiresIn: toSeconds(env.JWT_ACCESS_TTL),
+    refreshExpiresAt: rotated.expiresAt,
+  };
+}
+
+/**
+ * Revoke the supplied refresh token's family (logout). Idempotent: an unknown
+ * or already-revoked token still resolves successfully — logout must not leak
+ * whether a token was valid.
+ */
+export async function logout(rawToken) {
+  if (!rawToken) return;
+  const prisma = getPrisma();
+
+  const stored = await prisma.refreshToken.findUnique({
+    where: { tokenHash: hashToken(rawToken) },
+    select: { familyId: true, userId: true },
+  });
+
+  if (!stored) return;
+
+  await prisma.refreshToken.updateMany({
+    where: { familyId: stored.familyId, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+}
+
+/**
+ * Change own password. Verifies the current password, hashes the new one, and
+ * bumps `token_version` so every existing access token is invalidated.
+ */
+export async function changePassword(userId, { currentPassword, newPassword }) {
+  const prisma = getPrisma();
+
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user) {
+    throw new UnauthorizedError();
+  }
+
+  const ok = await verifyPassword(currentPassword, user.passwordHash);
+  if (!ok) {
+    throw new ValidationError([
+      { field: 'currentPassword', code: 'invalid_password', message: 'Current password is incorrect' },
+    ]);
+  }
+
+  const passwordHash = await hashPassword(newPassword, BCRYPT_ROUNDS);
+
+  await prisma.$transaction([
+    prisma.user.update({
+      where: { id: userId },
+      data: { passwordHash, tokenVersion: { increment: 1 } },
+    }),
+    // Revoke all refresh tokens on password change.
+    prisma.refreshToken.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    }),
+  ]);
+}
+
+export async function loadRoles(prisma, userId) {
+  const userRoles = await prisma.userRole.findMany({
+    where: { userId },
+    include: { role: true },
+  });
+  return userRoles.map((ur) => ({
+    name: ur.role.name,
+    scopeType: ur.role.scopeType,
+    departmentId: ur.departmentId,
+  }));
+}
+
+export async function getProfile(userId) {
+  const prisma = getPrisma();
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    include: { department: true },
+  });
+  if (!user) {
+    throw new UnauthorizedError();
+  }
+  const roles = await loadRoles(prisma, userId);
+  return publicUser(user, roles);
+}
+
+export { publicUser, toSeconds };
