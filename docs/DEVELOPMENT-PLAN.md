@@ -88,7 +88,7 @@ All `TODO`. Order follows the plan above.
 - [x] Prompt 17 — QR check-in & manual attendance (atomic claim, event-scoped staff, window, corrections) — **tests green; correction-history schema fixed**
 
 ### Phase 6 — Supporting modules
-- [ ] Prompt 18 — Committee & task management (subset)
+- [x] Prompt 18 — Committee & task management (committees, leads/members, tasks, least-privilege scoping, audited) — **tests green**
 - [ ] Prompt 19 — Department tour foundation
 - [ ] Prompt 20 — Notifications & announcements (in-app)
 - [ ] Prompt 21 — Basic reports & exports

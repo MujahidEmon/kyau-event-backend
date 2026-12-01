@@ -772,6 +772,39 @@ Body `{ "correctionType": "UNDO" | "REINSTATE" | "EDIT", "reason": "string" }`. 
 
 ## 10. Committees & Tasks
 
+### 10.0 Implementation notes (Prompt 18 — implemented)
+
+| Endpoint | Status | Notes |
+|---|---|---|
+| `GET /events/{id}/committees` | implemented | Managers see all committees; a member sees only committees they belong to. |
+| `POST /events/{id}/committees` | implemented | Requires `committee:manage` at event/department scope. Type restricted to the approved list. |
+| `GET /committees/{id}` | implemented | Managers, or members of that committee. |
+| `PATCH/DELETE /committees/{id}` | implemented | `committee:manage` (event/department). |
+| `POST /committees/{id}/members` | implemented | Lead/member assignment; audited. Duplicate → `409`. |
+| `DELETE /committees/{id}/members/{userId}` | implemented | Removal audited (before-state recorded). |
+| `GET /committees/me` | implemented | The caller's committees with their role. |
+| `GET /committees/{id}/tasks` | implemented | Members/managers; paginated; filters `status`, `assigneeId`, `q`. |
+| `POST /committees/{id}/tasks` | implemented | Committee lead **or** event/department task manager. Assignee must be a member (`409 assignee_not_member`). |
+| `PATCH /tasks/{id}` | implemented | Lead/manager: any field. **Plain member: only `status` and `notes`, only on their own task** (`403` otherwise). |
+| `DELETE /tasks/{id}` | implemented | Lead/manager only. |
+
+**Least privilege.** Committee membership never grants event administration: a
+member cannot edit the event, approve registrations, or verify payments (asserted
+by test). `committee:manage` and `committee:manage_tasks` come only from
+event/department grants, never from membership.
+
+**Committee-level scoping.** The catalog grants committee powers at *event*
+scope, so `committee:read_assigned` alone would expose every committee in the
+event. The service adds a committee-level check: non-managers read only
+committees they belong to.
+
+**Audited actions.** `committee.create`, `committee.update`, `committee.delete`,
+`committee.member.add`, `committee.member.remove`, `committee.task.create`,
+`committee.task.update`, `committee.task.delete`.
+
+**Cross-event denial.** Staff on event A cannot read, manage, or touch event B's
+committees or tasks.
+
 | ID | Method & path | Purpose | Auth | Permission / scope | Success | Key errors |
 |---|---|---|---|---|---|---|
 | CM-01 | `GET /events/{eventId}/committees` | List committees | Required | C-03 | `200` | 403, 404 |
