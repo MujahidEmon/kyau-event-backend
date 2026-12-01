@@ -1,0 +1,65 @@
+import { Router } from 'express';
+import { authenticate } from '../../middlewares/authenticate.js';
+import { policy } from '../../middlewares/access-policy.js';
+import { validate } from '../../middlewares/validate.js';
+import { eventIdParamsSchema, participantQuerySchema } from './reports.validation.js';
+import * as controller from './reports.controller.js';
+
+// Mounted under /events/:eventId/reports
+export const eventReportsRouter = Router();
+eventReportsRouter.use(authenticate());
+
+const readGuard = policy('report:read_assigned', { scope: 'any' });
+
+eventReportsRouter.get(
+  '/:eventId/reports/summary',
+  validate({ params: eventIdParamsSchema }),
+  readGuard,
+  controller.registrationSummary,
+);
+
+eventReportsRouter.get(
+  '/:eventId/reports/registrations',
+  validate({ params: eventIdParamsSchema }),
+  readGuard,
+  controller.registrationSummary,
+);
+
+eventReportsRouter.get(
+  '/:eventId/reports/payments',
+  validate({ params: eventIdParamsSchema }),
+  readGuard,
+  controller.paymentSummary,
+);
+
+eventReportsRouter.get(
+  '/:eventId/reports/attendance',
+  validate({ params: eventIdParamsSchema }),
+  readGuard,
+  controller.attendanceSummary,
+);
+
+eventReportsRouter.get(
+  '/:eventId/reports/committees',
+  validate({ params: eventIdParamsSchema }),
+  readGuard,
+  controller.committeeTaskSummary,
+);
+
+// NOTE: the literal `.csv` path must be registered BEFORE the bare
+// `participants` route so it is not treated as a suffix of the same path.
+// (Express matches exact paths, so ordering matters only for overlapping
+// prefixes — kept first here for clarity and safety.)
+eventReportsRouter.get(
+  '/:eventId/reports/participants.csv',
+  validate({ params: eventIdParamsSchema, query: participantQuerySchema }),
+  policy('report:export', { scope: 'any' }),
+  controller.participantsCsv,
+);
+
+eventReportsRouter.get(
+  '/:eventId/reports/participants',
+  validate({ params: eventIdParamsSchema, query: participantQuerySchema }),
+  readGuard,
+  controller.participants,
+);

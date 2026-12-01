@@ -907,6 +907,47 @@ registrants of that specific event.
 
 ## 13. Reports & Dashboard
 
+### 13.0 Implementation notes (Prompt 21 — implemented)
+
+All reports require staff-level grants on the event (or its department):
+`report:read_assigned` / `report:read_dept` or the underlying domain
+permissions. Reports never widen visibility — a participant can browse the
+event but cannot read aggregates about other people.
+
+| Endpoint | Status | Notes |
+|---|---|---|
+| `GET /events/{id}/reports/summary` | implemented | Registration counts by status (alias of `registrations`). |
+| `GET /events/{id}/reports/registrations` | implemented | `{ total, byStatus{...}, capacity, registeredCount }` — all seven statuses present even at zero. |
+| `GET /events/{id}/reports/participants` | implemented | Paginated; approved fields only: `studentName, studentId, status, paymentStatus, registeredAt`. |
+| `GET /events/{id}/reports/payments` | implemented | Submission counts by status, review decisions, verified amount. No references or proofs. |
+| `GET /events/{id}/reports/attendance` | implemented | Attended vs confirmed, attendance %, split by QR/MANUAL. |
+| `GET /events/{id}/reports/committees` | implemented | Committees count and task counts by status. |
+| `GET /events/{id}/reports/participants.csv` | implemented | CSV export with the same authorization; audited. |
+
+**Pagination.** List-style report data is paginated (`page`, `limit`, `meta`);
+aggregate summaries are returned whole.
+
+**Approved fields only.** The participant report omits phone, email, payment
+references, proof links, and any internal notes. Verified by a test that asserts
+the exact key set and that the body contains none of those strings.
+
+**Spreadsheet formula injection.** Every CSV cell — headers included — is
+neutralised: a value beginning with `=` `+` `-` `@` tab or CR is prefixed with a
+single quote, and cells containing delimiters/quotes/newlines are quoted with
+escaped inner quotes (`src/utils/csv.js`). Tested with `=HYPERLINK(...)`,
+`=cmd|...`, `+1`, `-2`, `@SUM(...)`, and `=1+1` as a student ID.
+
+**Export safety.** `Content-Disposition` filenames are sanitized (no path
+separators or header-injectable characters), `X-Content-Type-Options: nosniff`,
+and each export writes an `report.export` audit row with actor and row count.
+
+**Export authorization.** `report:export` is required in addition to the read
+grant; exports of another department's event are denied.
+
+---
+
+## 14. Media
+
 | ID | Method & path | Purpose | Auth | Permission / scope | Success | Key errors |
 |---|---|---|---|---|---|---|
 | RP-01 | `GET /dashboard` | Role-specific summary | Required | RP-01/02/03 | `200` | 403 |

@@ -91,7 +91,7 @@ All `TODO`. Order follows the plan above.
 - [x] Prompt 18 — Committee & task management (committees, leads/members, tasks, least-privilege scoping, audited) — **tests green**
 - [x] Prompt 19 — Department tour foundation (destination, itinerary, consent, supervisor, groups/vehicles; reuses event registration/payment) — **tests green; seat allocation documented as post-MVP**
 - [x] Prompt 20 — Notifications & announcements (in-app, owner-only reads, post-commit fire-and-forget emission) — **tests green; push/FCM post-MVP**
-- [ ] Prompt 21 — Basic reports & exports
+- [x] Prompt 21 — Basic reports & exports (registration/payment/attendance/committee summaries, participant list, CSV with formula-injection protection) — **tests green**
 
 ### Phase 7 — Quality & release
 - [ ] Prompt 22 — End-to-end integration review

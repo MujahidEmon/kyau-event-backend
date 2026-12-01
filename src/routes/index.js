@@ -19,6 +19,7 @@ import { eventAttendanceRouter, attendanceRouter } from '../modules/attendance/a
 import { eventCommitteesRouter, committeesRouter, tasksRouter } from '../modules/committees/committees.routes.js';
 import { eventToursRouter } from '../modules/tours/tours.routes.js';
 import { notificationsRouter, eventAnnouncementsRouter } from '../modules/notifications/notifications.routes.js';
+import { eventReportsRouter } from '../modules/reports/reports.routes.js';
 
 export const apiRouter = Router();
 
@@ -36,6 +37,7 @@ apiRouter.use('/events', eventAttendanceRouter);
 apiRouter.use('/events', eventCommitteesRouter);
 apiRouter.use('/events', eventToursRouter);
 apiRouter.use('/events', eventAnnouncementsRouter);
+apiRouter.use('/events', eventReportsRouter);
 apiRouter.use('/registrations', registrationsRouter);
 apiRouter.use('/registrations', registrationPaymentsRouter);
 apiRouter.use('/registrations', registrationRefundRouter);
