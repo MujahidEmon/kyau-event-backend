@@ -25,6 +25,11 @@ const envSchema = z.object({
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(15 * 60 * 1000),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
 
+  // Optional shared rate-limit store. When set, limits aggregate across every
+  // instance behind a load balancer. Left empty for a single-instance deploy,
+  // which uses an in-memory store.
+  REDIS_URL: optionalString(z.string().url()),
+
   DATABASE_URL: optionalString(z.string().url()),
 
   JWT_ACCESS_SECRET: optionalString(z.string().min(16)),

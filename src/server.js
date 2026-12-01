@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { connectDatabase, disconnectDatabase } from './config/prisma.js';
+import { closeRateLimitStore } from './config/rate-limit-store.js';
 
 const app = createApp();
 
@@ -39,6 +40,7 @@ async function bootstrap() {
 
     server.close(async () => {
       await disconnectDatabase();
+      await closeRateLimitStore();
       logger.info('server_closed');
       process.exit(0);
     });

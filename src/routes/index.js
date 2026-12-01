@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { registerRoutes } from './registry.js';
 import { healthRouter } from './health.routes.js';
 import { authRouter } from '../modules/auth/auth.routes.js';
 import { usersRouter } from '../modules/users/users.routes.js';
@@ -51,3 +52,36 @@ apiRouter.use('/committees', committeesRouter);
 apiRouter.use('/tasks', tasksRouter);
 apiRouter.use('/notifications', notificationsRouter);
 apiRouter.use('/media', mediaRouter);
+
+// Record every mounted route so the OpenAPI drift test can compare the real
+// surface against the documented one.
+for (const [basePath, router] of [
+  ['/api/v1', healthRouter],
+  ['/api/v1/auth', authRouter],
+  ['/api/v1/users', usersRouter],
+  ['/api/v1/departments', departmentsRouter],
+  ['/api/v1/event-categories', eventCategoriesRouter],
+  ['/api/v1/events', eventsRouter],
+  ['/api/v1/events', eventRegistrationsRouter],
+  ['/api/v1/events', eventPaymentsRouter],
+  ['/api/v1/events', eventAttendanceRouter],
+  ['/api/v1/events', eventCommitteesRouter],
+  ['/api/v1/events', eventToursRouter],
+  ['/api/v1/events', eventAnnouncementsRouter],
+  ['/api/v1/events', eventReportsRouter],
+  ['/api/v1/registrations', registrationsRouter],
+  ['/api/v1/registrations', registrationPaymentsRouter],
+  ['/api/v1/registrations', registrationRefundRouter],
+  ['/api/v1/registrations', registrationTicketRouter],
+  ['/api/v1/payment-configs', paymentConfigRouter],
+  ['/api/v1/payment-submissions', paymentSubmissionsRouter],
+  ['/api/v1/payment-submissions', paymentReviewRouter],
+  ['/api/v1/tickets', ticketsRouter],
+  ['/api/v1/attendance', attendanceRouter],
+  ['/api/v1/committees', committeesRouter],
+  ['/api/v1/tasks', tasksRouter],
+  ['/api/v1/notifications', notificationsRouter],
+  ['/api/v1/media', mediaRouter],
+]) {
+  registerRoutes(router, basePath);
+}

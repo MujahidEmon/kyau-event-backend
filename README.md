@@ -112,33 +112,50 @@ Copy `.env.example` → `.env`. Values are placeholders; fill in real ones as ea
 | `NODE_ENV` | yes | `development` / `test` / `production` |
 | `PORT` | no | default `4000` |
 | `LOG_LEVEL` | no | pino level, default `info` |
-| `CORS_ORIGINS` | no | comma-separated origins, or `*` (dev only) |
+| `CORS_ORIGINS` | no | comma-separated origins, or `*` (dev only). Credentials are disabled when `*` |
 | `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | no | global rate limit |
-| `DATABASE_URL` | **Prompt 07** | PostgreSQL connection string |
-| `JWT_ACCESS_SECRET` / `JWT_ACCESS_TTL` | **Prompt 09** | auth |
-| `JWT_REFRESH_SECRET` / `JWT_REFRESH_TTL` | **Prompt 09** | auth |
-| `CLOUDINARY_*` | **Prompt 14** | media / payment proof |
+| `REDIS_URL` | no | shared rate-limit store. Set it when running more than one instance so limits aggregate; leave empty for a single instance |
+| `DATABASE_URL` | **required** | PostgreSQL connection string |
+| `JWT_ACCESS_SECRET` / `JWT_ACCESS_TTL` | **required** in production | auth |
+| `JWT_REFRESH_SECRET` / `JWT_REFRESH_TTL` | **required** in production | auth |
+| `CLOUDINARY_*` | **required** in production | private media / payment proof |
+| `ENABLE_API_DOCS` | no | serve Swagger UI in production (`true`) |
 
 Environment is validated at boot by Zod (`src/config/env.js`); invalid values fail fast with a readable message and never print secrets.
 
-### API surface (implemented so far)
+### API documentation
 
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/` | Service banner |
-| `GET` | `/api/v1/health` | Liveness check |
-| `GET` | `/api/v1/health/ready` | Readiness check (DB) |
-| `POST` | `/api/v1/auth/login` | Authenticate, issue access + refresh tokens |
-| `POST` | `/api/v1/auth/refresh` | Rotate refresh token (reuse detection) |
-| `POST` | `/api/v1/auth/logout` | Revoke refresh-token family |
-| `GET` | `/api/v1/auth/me` | Current identity + roles |
-| `POST` | `/api/v1/auth/password/change` | Change own password (revokes tokens) |
+The full contract is generated from code and served at runtime:
+
+| URL | What |
+|---|---|
+| `/api/v1/openapi.json` | OpenAPI 3.0.3 document (use for client codegen) |
+| `/api/v1/docs` | Interactive Swagger UI (disabled in production unless `ENABLE_API_DOCS=true`) |
+
+`src/docs/openapi.js` is the source of truth, and `tests/openapi.test.js` asserts
+it matches the mounted Express routes **in both directions** — a new route that
+is not documented, or a documented route that no longer exists, fails the suite.
+The human-readable narrative contract remains in `docs/API-CONTRACT.md`.
+
+### API surface (summary)
+
+88 operations across auth, users, departments, event categories, events,
+registrations, payments, tickets, attendance, committees, tours, notifications,
+reports and media. See `/api/v1/openapi.json` for the authoritative list.
 
 All responses use the envelope `{ success, message, data, meta }`; errors use `{ success: false, message, code, errors? }`.
 
 ### Database setup
 
-Not yet active. Requires PostgreSQL and a `DATABASE_URL`; the Prisma schema and migrations arrive in Prompt 07. Until then, health checks do **not** touch a database.
+Requires PostgreSQL and a `DATABASE_URL`.
+
+```bash
+npx prisma migrate deploy   # apply migrations
+npm run prisma:seed         # idempotent: 7 roles + 6 categories
+```
+
+Health checks: `/api/v1/health` (liveness, no DB) and `/api/v1/health/ready`
+(readiness, touches the DB).
 
 ### Testing
 
@@ -167,6 +184,7 @@ Never commit `.env` or any real secret.
 | [docs/INTEGRATION-REVIEW.md](docs/INTEGRATION-REVIEW.md) | End-to-end review findings and their fixes. |
 | [docs/SECURITY-AUDIT.md](docs/SECURITY-AUDIT.md) | Security review: findings, reproductions, fixes. |
 | [docs/SECURITY-HARDENING.md](docs/SECURITY-HARDENING.md) | Standards pass, dependency audit, open gaps. |
+| [docs/MUST-DO-IMPLEMENTATION.md](docs/MUST-DO-IMPLEMENTATION.md) | OpenAPI + shared rate-limit store; what remains. |
 | [docs/DEVELOPMENT-PLAN.md](docs/DEVELOPMENT-PLAN.md) | Milestones, tasks, and current status. |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log: confirmed, proposed, open. |
 | [AI_AGENT_PROMPT_PACK.md](AI_AGENT_PROMPT_PACK.md) | Step-by-step build prompts and approval gates. |

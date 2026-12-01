@@ -10,6 +10,7 @@ import { apiRouter } from './routes/index.js';
 import { notFoundHandler, errorHandler } from './middlewares/error-handler.js';
 import { requestId } from './middlewares/request-id.js';
 import { success } from './utils/response.js';
+import { mountApiDocs } from './docs/swagger.js';
 
 export function createApp() {
   const app = express();
@@ -71,6 +72,9 @@ export function createApp() {
   );
 
   app.use('/api/v1', apiRouter);
+
+  // OpenAPI document + Swagger UI (UI disabled in production unless enabled).
+  mountApiDocs(app);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
