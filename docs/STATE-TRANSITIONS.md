@@ -61,6 +61,12 @@ and enforced in `transitionEvent()`. Added guards beyond the table:
 - `publish` requires title/description/venue and `endAt` in the future →
   `422 event_incomplete` / `422 event_window_invalid`.
 
+**Cancel effects (integration review fix).** `event.cancel` now, in one
+transaction: sets `CANCELLED`, **revokes every ACTIVE/USED ticket** for the event
+(`revokeEventTickets`), cancels active registrations, and records the revoked
+ticket count in the audit row. Participants are notified **after commit**
+(fire-and-forget). Before this fix a cancelled event still accepted QR check-in.
+
 **Approval policy blocker (D-5).** No role is granted `event:approve` or
 `event:reject` because the approver role is undecided. The endpoints exist but,
 outside Super Admin, are **denied (403)**. Only Super Admin can approve/reject
@@ -70,6 +76,11 @@ default).
 **Publish authority (D-22).** Organizers are not granted `event:publish`; only
 Department Admin and Super Admin may publish after approval. Confirm D-22 if
 organizers should publish their own events.
+
+**Organizer lifecycle actions (integration review fix).** The `ORGANIZER`
+assignment now grants `event:cancel`, `event:complete`, and `event:archive`,
+matching `ROLE-PERMISSIONS §5.2` E-09/E-10/E-11. These remain scoped to the
+organizer's own assigned event.
 
 ### 1.4 Registration-window changes
 

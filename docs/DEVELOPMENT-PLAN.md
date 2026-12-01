@@ -94,7 +94,7 @@ All `TODO`. Order follows the plan above.
 - [x] Prompt 21 — Basic reports & exports (registration/payment/attendance/committee summaries, participant list, CSV with formula-injection protection) — **tests green**
 
 ### Phase 7 — Quality & release
-- [ ] Prompt 22 — End-to-end integration review
+- [x] Prompt 22 — End-to-end integration review (`docs/INTEGRATION-REVIEW.md`); all findings fixed with regression tests — **tests green**
 - [ ] Prompt 23 — Security & authorization audit
 - [ ] Prompt 24 — Test-suite review
 - [ ] Prompt 25 — API documentation & handover

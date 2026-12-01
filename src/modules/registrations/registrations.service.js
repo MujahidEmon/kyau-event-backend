@@ -9,7 +9,7 @@ import {
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
 import { issueTicket } from '../attendance/tickets.service.js';
-import { notifyRegistrationStatus } from '../notifications/notifications.service.js';
+import { notifyRegistrationStatus, notifyEventUpdate } from '../notifications/notifications.service.js';
 import {
   canRegistrationTransition,
   initialStatusFor,
@@ -406,10 +406,17 @@ export async function reviewRegistration(principal, id, action, { reason = null,
 export async function cancelRegistration(userId, id, { reason = null } = {}) {
   const prisma = getPrisma();
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const reg = await tx.registration.findUnique({
       where: { id },
-      select: { id: true, userId: true, eventId: true, status: true, event: { select: { startAt: true } } },
+      select: {
+        id: true,
+        userId: true,
+        eventId: true,
+        status: true,
+        paymentStatus: true,
+        event: { select: { startAt: true, title: true } },
+      },
     });
     if (!reg || reg.userId !== userId) throw new NotFoundError('Registration not found');
 
@@ -425,19 +432,65 @@ export async function cancelRegistration(userId, id, { reason = null } = {}) {
       data: { status: 'CANCELLED', cancelledAt: new Date() },
       select: SELECT,
     });
-    await tx.event.update({ where: { id: reg.eventId }, data: { registeredCount: { decrement: 1 } } });
+    // Only release a capacity slot if this registration actually held one.
+    // (A WAITLISTED registration never incremented the counter; decrementing it
+    // would drive registered_count below zero and violate the DB check.)
+    if (CAPACITY_HOLDING_STATUSES.includes(reg.status)) {
+      await tx.event.updateMany({
+        where: { id: reg.eventId, registeredCount: { gt: 0 } },
+        data: { registeredCount: { decrement: 1 } },
+      });
+    }
     // Revoke any active ticket for this registration.
     await tx.ticket.updateMany({
       where: { registrationId: id, status: { in: ['ACTIVE', 'USED'] } },
       data: { status: 'REVOKED', revokedAt: new Date() },
     });
     await writeHistory(tx, id, reg.status, 'CANCELLED', userId, reason);
+
+    // A cancelled registration that already has money attributed to it needs a
+    // human decision (refund policy is D-10, unresolved). Surface it to the
+    // assigned verifiers rather than auto-refunding.
+    const needsRefundAttention =
+      reg.paymentStatus === 'VERIFIED' || reg.paymentStatus === 'SUBMITTED' || reg.paymentStatus === 'UNDER_REVIEW';
+
+    let verifierIds = [];
+    if (needsRefundAttention) {
+      const assignments = await tx.eventAssignment.findMany({
+        where: { eventId: reg.eventId, assignmentType: 'PAYMENT_VERIFIER' },
+        select: { userId: true },
+      });
+      verifierIds = assignments.map((a) => a.userId);
+      await recordAudit(
+        {
+          actorId: userId,
+          action: 'registration.cancel.payment_followup',
+          targetType: 'registration',
+          targetId: id,
+          before: { paymentStatus: reg.paymentStatus },
+          after: { requiresRefundReview: true },
+        },
+        tx,
+      );
+    }
+
     await recordAudit(
       { actorId: userId, action: 'registration.cancel', targetType: 'registration', targetId: id, before: { status: reg.status }, reason },
       tx,
     );
-    return updated;
+
+    return { updated, verifierIds, eventTitle: reg.event.title, needsRefundAttention };
   });
+
+  if (result.needsRefundAttention && result.verifierIds.length > 0) {
+    notifyEventUpdate(result.verifierIds, {
+      eventId: result.updated.eventId,
+      eventTitle: result.eventTitle,
+      message: 'a participant with a recorded payment cancelled; a refund decision is required',
+    }).catch(() => {});
+  }
+
+  return result.updated;
 }
 
 export function waitlistNotApproved() {

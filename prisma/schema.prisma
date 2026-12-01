@@ -518,6 +518,8 @@ model Registration {
   // Partial unique index (event_id, user_id) WHERE status active lives in
   // migration SQL — see docs/ERD.md §7.
   @@index([eventId, status])
+  // Participant/report listings filter by event and order by registration time.
+  @@index([eventId, registeredAt])
   @@index([userId])
   @@index([paymentStatus])
   @@map("registrations")

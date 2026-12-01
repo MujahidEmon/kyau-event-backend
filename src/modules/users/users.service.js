@@ -14,13 +14,13 @@ import { recordAudit } from '../audit-logs/audit.service.js';
 
 const SORTABLE = ['fullName', 'email', 'createdAt', 'status'];
 
-// Never echo these to clients.
+// `phone` is deliberately excluded from list projections (L3 in the integration
+// review): it is PII and only needed for the user themselves or a detail view.
 const PUBLIC_SELECT = {
   id: true,
   fullName: true,
   email: true,
   studentId: true,
-  phone: true,
   status: true,
   departmentId: true,
   lastLoginAt: true,
@@ -29,6 +29,9 @@ const PUBLIC_SELECT = {
   department: { select: { id: true, name: true, code: true } },
   userRoles: { select: { role: { select: { id: true, name: true } }, departmentId: true } },
 };
+
+// Self/detail projections may include the phone number.
+const SELF_SELECT = { ...PUBLIC_SELECT, phone: true };
 
 /**
  * The department scope to constrain a caller to, or null for global.
@@ -62,18 +65,18 @@ function serializeUser(user) {
 
 export async function getMe(userId) {
   const prisma = getPrisma();
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: PUBLIC_SELECT });
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: SELF_SELECT });
   if (!user) throw new UnauthorizedError();
   return serializeUser(user);
 }
 
 export async function updateMe(userId, input, { ip } = {}) {
   const prisma = getPrisma();
-  const before = await prisma.user.findUnique({ where: { id: userId }, select: PUBLIC_SELECT });
+  const before = await prisma.user.findUnique({ where: { id: userId }, select: SELF_SELECT });
   if (!before) throw new UnauthorizedError();
 
   return prisma.$transaction(async (tx) => {
-    const user = await tx.user.update({ where: { id: userId }, data: input, select: PUBLIC_SELECT });
+    const user = await tx.user.update({ where: { id: userId }, data: input, select: SELF_SELECT });
     await recordAudit(
       { actorId: userId, action: 'user.update_self', targetType: 'user', targetId: userId, before: serializeUser(before), after: serializeUser(user), ip },
       tx,

@@ -60,6 +60,14 @@ List success uses `meta`:
 | 500 | Unexpected server error (never leak stack traces) |
 | 501 | Feature not enabled / unresolved decision (e.g. password reset without email provider) |
 
+**403 vs 404 rule (consistent across modules).**
+
+| Situation | Status |
+|---|---|
+| The caller holds **no** capability at all (e.g. a student calling a staff endpoint) | **403** |
+| The caller has the capability, but the target is outside their scope (another department's event, another user's resource) | **404** — existence is never disclosed |
+| The caller is the participant and the resource is not theirs | **404** |
+
 ### 1.4 Pagination, filtering, sorting `[PROPOSED]`
 
 - List endpoints: `?page=1&limit=20` (default 20, max 100). `meta` carries totals.

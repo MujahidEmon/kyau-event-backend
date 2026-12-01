@@ -7,6 +7,8 @@ import {
 } from '../../utils/app-error.js';
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
+import { revokeEventTickets } from '../attendance/tickets.service.js';
+import { notifyEventUpdate } from '../notifications/notifications.service.js';
 import { canTransition, nextStatus, deriveEventState, EDITABLE_STATUSES } from './events.constants.js';
 
 const SORTABLE = ['startAt', 'createdAt', 'title', 'publishedAt'];
@@ -343,7 +345,7 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
   }
   if (action === 'publish') data.publishedAt = new Date();
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const event = await tx.event.update({ where: { id }, data, select: ADMIN_SELECT });
     await tx.eventStatusHistory.create({
       data: {
@@ -354,6 +356,23 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
         reason,
       },
     });
+
+    // STATE-TRANSITIONS §1.3 E-6: cancelling an event must invalidate tickets,
+    // otherwise a cancelled event still accepts QR check-in.
+    let revokedTickets = 0;
+    if (action === 'cancel') {
+      revokedTickets = await revokeEventTickets(tx, id, {
+        actorId: principal.userId,
+        reason: reason ?? 'event_cancelled',
+      });
+      // Free the capacity held by active registrations so the numbers reflect
+      // that the event will not run.
+      await tx.registration.updateMany({
+        where: { eventId: id, status: { in: ['PENDING', 'APPROVED', 'CONFIRMED'] } },
+        data: { status: 'CANCELLED', cancelledAt: new Date() },
+      });
+    }
+
     await recordAudit(
       {
         actorId: principal.userId,
@@ -361,13 +380,35 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
         targetType: 'event',
         targetId: id,
         before: { status: before.status },
-        after: { status: to, reason },
+        after: { status: to, reason, revokedTickets },
         ip,
       },
       tx,
     );
-    return toResponse(event, { admin: true });
+
+    // Recipients for the cancellation notice, resolved inside the transaction.
+    const recipients =
+      action === 'cancel'
+        ? await tx.registration.findMany({
+            where: { eventId: id },
+            select: { userId: true },
+            distinct: ['userId'],
+          })
+        : [];
+
+    return { event: toResponse(event, { admin: true }), recipients: recipients.map((r) => r.userId) };
   });
+
+  // Notify AFTER commit (fire-and-forget, never affects the transition).
+  if (action === 'cancel' && result.recipients.length > 0) {
+    notifyEventUpdate(result.recipients, {
+      eventId: id,
+      eventTitle: before.title,
+      message: 'this event has been cancelled',
+    }).catch(() => {});
+  }
+
+  return result.event;
 }
 
 export async function updateRegistrationWindow(principal, id, input, { ip } = {}) {

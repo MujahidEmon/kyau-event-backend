@@ -46,13 +46,16 @@ export async function participants(req, res) {
  */
 export async function participantsCsv(req, res) {
   const { eventId } = req.validated.params;
-  // Use a large page size to export the full authorized set in one file, but
-  // still bounded so a huge event cannot exhaust memory.
-  const { data } = await service.participantList(req.principal, eventId, {
+  const EXPORT_CAP = 10000;
+  // Bounded so a huge event cannot exhaust memory. If the cap is hit the export
+  // is marked truncated so the client is never silently given a partial file.
+  const { data, meta } = await service.participantList(req.principal, eventId, {
     page: 1,
-    limit: 10000,
+    limit: EXPORT_CAP,
     status: req.validated.query.status,
   });
+
+  const truncated = meta.total > data.length;
 
   const headers = ['Student Name', 'Student ID', 'Registration Status', 'Payment Status', 'Registered At'];
   const rows = data.map((p) => [
@@ -68,9 +71,14 @@ export async function participantsCsv(req, res) {
     action: 'report.export',
     targetType: 'event',
     targetId: eventId,
-    after: { report: 'participants', rows: rows.length, fields: headers },
+    after: { report: 'participants', rows: rows.length, total: meta.total, truncated, fields: headers },
     ip: req.ip,
   });
+
+  // Signal truncation explicitly, before the body is sent.
+  res.setHeader('X-Export-Row-Limit', String(EXPORT_CAP));
+  res.setHeader('X-Export-Total-Rows', String(meta.total));
+  res.setHeader('X-Export-Truncated', truncated ? 'true' : 'false');
 
   return sendCsv(res, safeFilename(`participants-${eventId}.csv`), headers, rows);
 }

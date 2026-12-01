@@ -691,6 +691,9 @@ CREATE INDEX "registration_form_fields_event_id_order_index_idx" ON "registratio
 CREATE INDEX "registrations_event_id_status_idx" ON "registrations"("event_id", "status");
 
 -- CreateIndex
+CREATE INDEX "registrations_event_id_registered_at_idx" ON "registrations"("event_id", "registered_at");
+
+-- CreateIndex
 CREATE INDEX "registrations_user_id_idx" ON "registrations"("user_id");
 
 -- CreateIndex

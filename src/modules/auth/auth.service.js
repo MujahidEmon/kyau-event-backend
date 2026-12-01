@@ -117,30 +117,38 @@ export async function refresh(presentedToken) {
     throw new UnauthorizedError('Invalid refresh token');
   }
 
-  const isReused = stored.revokedAt !== null || stored.replacedById !== null;
-  const isExpired = stored.expiresAt.getTime() <= Date.now();
-
-  if (isReused || isExpired) {
-    // Revoke the entire family to contain a possible token theft.
-    await prisma.refreshToken.updateMany({
-      where: { familyId: stored.familyId, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
-    logger.warn({ userId: stored.userId, familyId: stored.familyId }, 'refresh_token_reuse_detected');
-    if (isReused) {
-      throw new ConflictError('Refresh token has been revoked', 'refresh_token_reused');
-    }
-    throw new UnauthorizedError('Refresh token expired');
-  }
-
   if (stored.user.status !== 'ACTIVE') {
     throw new UnauthorizedError('Invalid refresh token');
   }
 
-  // Rotate atomically: create the replacement (hash of a new raw token), then
-  // revoke the presented token and link it to its replacement.
+  // Rotate atomically. The reuse/expiry re-check happens INSIDE the transaction
+  // with a row lock, so two concurrent refreshes of the same token cannot both
+  // succeed (previously the check ran outside the transaction).
   const rawToken = generateOpaqueToken(48);
+  let failure = null;
   const rotated = await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw`
+      SELECT id, revoked_at, replaced_by_id, expires_at, family_id
+        FROM refresh_tokens
+       WHERE id = ${stored.id}::uuid
+         FOR UPDATE
+    `;
+    const row = locked[0];
+
+    const isReused = row.revoked_at !== null || row.replaced_by_id !== null;
+    const isExpired = new Date(row.expires_at).getTime() <= Date.now();
+
+    if (isReused || isExpired) {
+      // Revoke the whole family INSIDE the transaction, then commit it and throw
+      // afterwards. Throwing here would roll the revocation back.
+      await tx.refreshToken.updateMany({
+        where: { familyId: stored.familyId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      failure = isReused ? 'reused' : 'expired';
+      return null;
+    }
+
     const created = await tx.refreshToken.create({
       data: {
         userId: stored.userId,
@@ -157,6 +165,14 @@ export async function refresh(presentedToken) {
 
     return created;
   });
+
+  if (failure) {
+    logger.warn({ userId: stored.userId, familyId: stored.familyId }, 'refresh_token_reuse_detected');
+    if (failure === 'reused') {
+      throw new ConflictError('Refresh token has been revoked', 'refresh_token_reused');
+    }
+    throw new UnauthorizedError('Refresh token expired');
+  }
 
   const accessToken = signAccessToken({
     userId: stored.userId,

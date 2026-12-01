@@ -134,6 +134,12 @@ export const ASSIGNMENT_GRANTS = Object.freeze({
     'event:update_draft',
     'event:update',
     'event:submit',
+    // Lifecycle actions for the organizer's OWN assigned event
+    // (ROLE-PERMISSIONS §5.2 E-09/E-10/E-11). Scoped to this event only by the
+    // assignment itself.
+    'event:cancel',
+    'event:complete',
+    'event:archive',
     'event:read_assigned',
     'event:assign_staff',
     'registration:read_assigned',

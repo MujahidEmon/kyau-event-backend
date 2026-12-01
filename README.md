@@ -164,6 +164,7 @@ Never commit `.env` or any real secret.
 | [docs/ERD.md](docs/ERD.md) | Proposed data model (ERD, data dictionary, constraints). |
 | [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | Proposed REST endpoints, validation, errors, pagination. |
 | [docs/STATE-TRANSITIONS.md](docs/STATE-TRANSITIONS.md) | Legal state transitions and concurrency/idempotency rules. |
+| [docs/INTEGRATION-REVIEW.md](docs/INTEGRATION-REVIEW.md) | End-to-end review findings and their fixes. |
 | [docs/DEVELOPMENT-PLAN.md](docs/DEVELOPMENT-PLAN.md) | Milestones, tasks, and current status. |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log: confirmed, proposed, open. |
 | [AI_AGENT_PROMPT_PACK.md](AI_AGENT_PROMPT_PACK.md) | Step-by-step build prompts and approval gates. |

@@ -126,7 +126,15 @@ export async function participantList(principal, eventId, query) {
 
 export async function paymentSummary(principal, eventId) {
   const prisma = getPrisma();
-  await resolveReportableEvent(principal, eventId);
+  const event = await resolveReportableEvent(principal, eventId);
+
+  // Financial detail (verified amount) is restricted to callers who may read an
+  // event's payments (assigned verifiers / payment managers); a report reader
+  // without that grant sees counts only. See ROLE-PERMISSIONS §4.4.
+  const canSeeAmounts =
+    principal.isSuperAdmin ||
+    hasEventGrant(principal, eventId, ['payment:read_assigned', 'payment:configure']) ||
+    hasDeptGrant(principal, event.departmentId, ['payment:read_assigned', 'payment:configure']);
 
   const [submissionGroups, reviewGroups, totalAmount] = await Promise.all([
     prisma.paymentSubmission.groupBy({
@@ -139,10 +147,12 @@ export async function paymentSummary(principal, eventId) {
       where: { submission: { registration: { eventId } } },
       _count: { _all: true },
     }),
-    prisma.paymentSubmission.aggregate({
-      where: { registration: { eventId }, status: 'VERIFIED' },
-      _sum: { amount: true },
-    }),
+    canSeeAmounts
+      ? prisma.paymentSubmission.aggregate({
+          where: { registration: { eventId }, status: 'VERIFIED' },
+          _sum: { amount: true },
+        })
+      : Promise.resolve({ _sum: { amount: null } }),
   ]);
 
   const submissions = {};
@@ -151,11 +161,18 @@ export async function paymentSummary(principal, eventId) {
   const decisions = {};
   for (const row of reviewGroups) decisions[row.decision] = row._count._all;
 
+  let verifiedAmount = null;
+  if (canSeeAmounts) {
+    verifiedAmount = totalAmount._sum.amount ? totalAmount._sum.amount.toString() : '0';
+  }
+
   return {
     eventId,
     submissions,
     decisions,
-    verifiedAmount: totalAmount._sum.amount ? totalAmount._sum.amount.toString() : '0',
+    // null (not "0") when the caller may not see financial amounts, so a zero
+    // balance is never confused with "no permission".
+    verifiedAmount,
   };
 }
 
