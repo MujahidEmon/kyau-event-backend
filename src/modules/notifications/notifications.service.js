@@ -1,0 +1,103 @@
+import { getPrisma } from '../../config/prisma.js';
+import { logger } from '../../config/logger.js';
+
+/**
+ * Notification types (in-app). Push/FCM is post-MVP.
+ */
+export const NOTIFICATION_TYPES = Object.freeze({
+  REGISTRATION_STATUS: 'REGISTRATION_STATUS',
+  PAYMENT_STATUS: 'PAYMENT_STATUS',
+  EVENT_ANNOUNCEMENT: 'EVENT_ANNOUNCEMENT',
+  EVENT_UPDATE: 'EVENT_UPDATE',
+});
+
+/**
+ * Fire-and-forget notification emission.
+ *
+ * Core correctness (registration, payment, attendance) MUST NOT depend on
+ * notification delivery (PROJECT_CONTEXT §5.12). Every failure here is swallowed
+ * and logged; callers never await failure paths and never roll back because a
+ * notification could not be written.
+ *
+ * Call this AFTER the business transaction commits, never inside it, so a
+ * notification write can never abort or delay a critical workflow.
+ */
+export async function notify(entries) {
+  const list = Array.isArray(entries) ? entries : [entries];
+  if (list.length === 0) return { delivered: 0 };
+
+  try {
+    const prisma = getPrisma();
+    const result = await prisma.notification.createMany({
+      data: list.map((e) => ({
+        userId: e.userId,
+        type: e.type,
+        title: e.title,
+        body: e.body,
+        data: e.data ?? null,
+      })),
+    });
+    return { delivered: result.count };
+  } catch (err) {
+    // Never propagate: notification delivery is non-critical.
+    logger.warn({ err }, 'notification_delivery_failed');
+    return { delivered: 0 };
+  }
+}
+
+/** Safe helper for a single recipient. */
+export function notifyOne(userId, type, title, body, data = null) {
+  return notify({ userId, type, title, body, data });
+}
+
+// ---------------------------------------------------------------------------
+// Domain helpers (thin wrappers so callers do not hardcode copy)
+// ---------------------------------------------------------------------------
+
+export function notifyRegistrationStatus(userId, { registrationId, eventTitle, status, reason }) {
+  return notifyOne(
+    userId,
+    NOTIFICATION_TYPES.REGISTRATION_STATUS,
+    'Registration update',
+    reason
+      ? `Your registration for "${eventTitle}" is now ${status}. Reason: ${reason}`
+      : `Your registration for "${eventTitle}" is now ${status}.`,
+    { registrationId, status },
+  );
+}
+
+export function notifyPaymentStatus(userId, { registrationId, eventTitle, status, reason }) {
+  return notifyOne(
+    userId,
+    NOTIFICATION_TYPES.PAYMENT_STATUS,
+    'Payment update',
+    reason
+      ? `Your payment for "${eventTitle}" is now ${status}. Reason: ${reason}`
+      : `Your payment for "${eventTitle}" is now ${status}.`,
+    { registrationId, status },
+  );
+}
+
+export function notifyEventAnnouncement(recipientIds, { eventId, eventTitle, title }) {
+  return notify(
+    recipientIds.map((userId) => ({
+      userId,
+      type: NOTIFICATION_TYPES.EVENT_ANNOUNCEMENT,
+      title: 'New announcement',
+      body: `${eventTitle}: ${title}`,
+      data: { eventId },
+    })),
+  );
+}
+
+export function notifyEventUpdate(recipientIds, { eventId, eventTitle, message }) {
+  return notify(
+    recipientIds.map((userId) => ({
+      userId,
+      type: NOTIFICATION_TYPES.EVENT_UPDATE,
+      title: 'Event update',
+      body: `${eventTitle}: ${message}`,
+      data: { eventId },
+    })),
+  );
+}

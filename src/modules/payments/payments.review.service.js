@@ -4,6 +4,7 @@ import { recordAudit } from '../audit-logs/audit.service.js';
 import { canPaymentTransition, DECISION_ACTION } from './payments.review.constants.js';
 import { isConfirmationSatisfied } from '../registrations/registrations.constants.js';
 import { issueTicket } from '../attendance/tickets.service.js';
+import { notifyPaymentStatus } from '../notifications/notifications.service.js';
 
 /**
  * Re-evaluate registration confirmation after a payment decision.
@@ -66,7 +67,7 @@ async function loadSubmission(prisma, submissionId) {
           status: true,
           paymentStatus: true,
           eventId: true,
-          event: { select: { id: true, departmentId: true } },
+          event: { select: { id: true, departmentId: true, title: true } },
         },
       },
     },
@@ -123,7 +124,7 @@ async function applyDecision(principal, submissionId, decision, { reason = null,
   const prisma = getPrisma();
   const action = DECISION_ACTION[decision];
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const sub = await loadSubmission(tx, submissionId);
     await assertAssignedVerifier(tx, principal, sub.registration.eventId);
 
@@ -200,8 +201,28 @@ async function applyDecision(principal, submissionId, decision, { reason = null,
       },
       review: serializeReview(review, { id: principal.userId, fullName: null }),
       registration,
+      notify: {
+        userId: sub.registration.userId,
+        eventTitle: sub.registration.event?.title ?? 'the event',
+        status: toStatus,
+        reason,
+      },
     };
   });
+
+  // Notify AFTER commit. Fire-and-forget: never affects the decision.
+  notifyPaymentStatus(result.notify.userId, {
+    registrationId: submissionId,
+    eventTitle: result.notify.eventTitle,
+    status: result.notify.status,
+    reason: result.notify.reason,
+  }).catch(() => {});
+
+  return {
+    submission: result.submission,
+    review: result.review,
+    registration: result.registration,
+  };
 }
 
 export async function verifyPayment(principal, submissionId, { note = null, ip = null } = {}) {

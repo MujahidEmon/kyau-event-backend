@@ -866,9 +866,46 @@ reuses the shared media + registration-document path.
 Seat allocation and group-membership assignment are **not implemented** — they
 require new tables and were explicitly deferred by `PROJECT_CONTEXT.md` §11.2.
 
+## 12. Notifications & Announcements
+
+### 12.0 Implementation notes (Prompt 20 — implemented)
+
+In-app notifications only. **Push/FCM is post-MVP.**
+
+| Endpoint | Status | Notes |
+|---|---|---|
+| `GET /notifications` | implemented | Caller's own only; paginated; filters `read`, `type`; `meta.unread` count. |
+| `PATCH /notifications/{id}/read` | implemented | Owner only; another user's notification → `404` (no disclosure). |
+| `POST /notifications/read-all` | implemented | Marks the caller's unread notifications read. |
+| `GET /events/{id}/announcements` | implemented | Event staff (event scope) or a participant of that event. |
+| `POST /events/{id}/announcements` | implemented | `event:update` scope; notifies **confirmed** registrants in-app. |
+
+**Recipient authorization.** Notifications are strictly per-user: the list
+query is filtered by `userId`, and marking another user's notification read
+returns `404` rather than `403` so existence is not leaked. Tested.
+
+**Emitted automatically (after commit):**
+
+| Trigger | Type |
+|---|---|
+| Registration approved / rejected | `REGISTRATION_STATUS` |
+| Payment verified / rejected / resubmission requested | `PAYMENT_STATUS` |
+| Announcement posted | `EVENT_ANNOUNCEMENT` (confirmed registrants) |
+
+**Correctness independence (requirement).** `notify()` never throws: every
+failure is logged and swallowed, and emission happens **after** the business
+transaction commits, never inside it. Registration, payment, and attendance
+success cannot depend on notification delivery. Verified by a test that calls
+the notifier with an invalid recipient (FK violation) and asserts it returns
+`delivered: 0` without throwing, plus an approval test that still succeeds.
+
+**No admin cross-user read endpoint** is exposed. The only cross-user
+notification path is posting an announcement, which targets confirmed
+registrants of that specific event.
+
 ---
 
-## 12. Reports & Dashboard
+## 13. Reports & Dashboard
 
 | ID | Method & path | Purpose | Auth | Permission / scope | Success | Key errors |
 |---|---|---|---|---|---|---|

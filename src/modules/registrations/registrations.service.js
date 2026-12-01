@@ -9,6 +9,7 @@ import {
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
 import { issueTicket } from '../attendance/tickets.service.js';
+import { notifyRegistrationStatus } from '../notifications/notifications.service.js';
 import {
   canRegistrationTransition,
   initialStatusFor,
@@ -326,12 +327,19 @@ export async function getStatusHistory(principal, id, query) {
 export async function reviewRegistration(principal, id, action, { reason = null, ip = null } = {}) {
   const prisma = getPrisma();
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM events WHERE id = (SELECT event_id FROM registrations WHERE id = ${id}::uuid) FOR UPDATE`;
 
     const reg = await tx.registration.findUnique({
       where: { id },
-      select: { id: true, eventId: true, status: true, paymentStatus: true, event: { select: { departmentId: true } } },
+      select: {
+        id: true,
+        userId: true,
+        eventId: true,
+        status: true,
+        paymentStatus: true,
+        event: { select: { departmentId: true, title: true } },
+      },
     });
     if (!reg) throw new NotFoundError('Registration not found');
     assertEventVisible(principal, { id: reg.eventId, departmentId: reg.event.departmentId });
@@ -377,8 +385,18 @@ export async function reviewRegistration(principal, id, action, { reason = null,
       { actorId: principal.userId, action: `registration.${action}`, targetType: 'registration', targetId: id, before: { status: reg.status }, after: { status, reason }, ip },
       tx,
     );
-    return updated;
+    return { updated, notify: { userId: reg.userId, eventTitle: reg.event.title, status, reason } };
   });
+
+  // Notify AFTER commit. Fire-and-forget: never affects the decision above.
+  notifyRegistrationStatus(result.notify.userId, {
+    registrationId: id,
+    eventTitle: result.notify.eventTitle,
+    status: result.notify.status,
+    reason: result.notify.reason,
+  }).catch(() => {});
+
+  return result.updated;
 }
 
 /**
