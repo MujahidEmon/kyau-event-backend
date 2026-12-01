@@ -97,7 +97,7 @@ All `TODO`. Order follows the plan above.
 - [x] Prompt 22 — End-to-end integration review (`docs/INTEGRATION-REVIEW.md`); all findings fixed with regression tests — **tests green**
 - [x] Prompt 23 — Security & authorization audit (`docs/SECURITY-AUDIT.md`); SEC-1..4 fixed; zod upgraded; D-A resolved (`docs/SECURITY-HARDENING.md`) — **tests green**
 - [ ] Prompt 24 — Test-suite review
-- [x] Prompt 25 — API documentation & handover (OpenAPI spec + Swagger UI, drift-guarded by tests) — **tests green**
+- [x] Prompt 25 — API documentation & handover (`docs/HANDOVER.md`; OpenAPI spec + Swagger UI, drift-guarded by tests) — **tests green**
 - [ ] Prompt 26 — Deployment readiness (plan only; no deploy)
 
 ## 5. Documentation Still Required (`PROJECT_CONTEXT.md` §13)

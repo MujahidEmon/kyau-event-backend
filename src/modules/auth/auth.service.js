@@ -46,6 +46,10 @@ export async function login({ email, studentId, password }) {
 
   const user = await prisma.user.findFirst({
     where: email ? { email: email.toLowerCase() } : { studentId },
+    // Include the department so the login payload matches GET /auth/me and
+    // GET /users/me. Without it, clients caching the login response see
+    // `department: null` for a user who does have one.
+    include: { department: true },
   });
 
   if (!user) {

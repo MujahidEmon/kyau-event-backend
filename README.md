@@ -2,7 +2,7 @@
 
 Backend REST API for the Khwaja Yunus Ali University (KYAU) event, seminar, workshop, conference, training, and department-tour management platform.
 
-> **Status: documentation phase.** This repository currently contains product documentation only. No application code, database schema, or dependencies exist yet. Do not treat any described endpoint or module as implemented.
+**Status: implemented and tested.** 541 tests pass against a real PostgreSQL instance. See [docs/HANDOVER.md](docs/HANDOVER.md) for what is implemented, partial, and not implemented — that document is the place to start if you are taking this over.
 
 ## Source of truth
 
@@ -173,6 +173,7 @@ Never commit `.env` or any real secret.
 
 | Document | Purpose |
 |---|---|
+| [docs/HANDOVER.md](docs/HANDOVER.md) | **Start here.** Feature status, auth flow, permissions, errors, uploads, pagination. |
 | [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) | **Top-level product source of truth.** |
 | [docs/PRD.md](docs/PRD.md) | Product requirements, scope, MVP vs post-MVP. |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Modules, layers, boundaries, technical decisions. |

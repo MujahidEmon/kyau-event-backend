@@ -114,6 +114,24 @@ Carried from `PROJECT_CONTEXT.md` §16 plus items this planning surfaced. "Gates
 | D-32 | File size caps and allowed MIME lists | Images ≤5MB, PDF ≤10MB | media |
 | D-33 | Capacity `0`/`null` semantics (unlimited?) | Positive capacity only; no unlimited in MVP | events/registration |
 
+### 3.5 Resolved during implementation
+
+Decisions closed while building, with the rationale kept here so it is not lost.
+
+| ID | Resolution | Rationale | Where |
+|---|---|---|---|
+| D-A | Duplicate payment reference is **global per `(method, reference_normalized)`**, enforced by `payment_reference_unique` (excluding `REJECTED`) | A real MFS/bank reference identifies exactly one transaction; it can never legitimately appear on two submissions, in any event or for any participant. Cross-method collisions also conflict. | `prisma/sql/init_constraints.sql`, `payments.service.js` |
+| D-6 (event-level) | Approval policy is the per-event flag `events.requiresApproval`; no global auto/review rule | Already modelled; the flag expresses the policy without inventing a system-wide default. | `registrations.constants.js` |
+| D-28 | Check-in window = `event.startAt − 2h` … `event.endAt` | Recorded proposed default; kept configurable in one constant. | `attendance.constants.js` |
+| D-31 | `UNDO` resets the ticket's `used_at`/`used_by` | Lets a mis-scan be corrected without reissuing the ticket. | `attendance.service.js` |
+| D-26 | Manual check-in requires a SCANNER or ORGANIZER assignment; volunteer/committee membership alone is insufficient | Least privilege for a destructive action. | `attendance.constants.js` |
+| — | `POST /auth/login` now includes `department` in its user payload | It previously returned `department: null` while `GET /auth/me` returned the real one; clients caching the login response disagreed with a later call. | `auth.service.js`, `tests/identity-shape.test.js` |
+
+**Still open and blocking nothing:** D-1 (provisioning), D-2 (identity field),
+D-3 (email/SMS), D-4 (department list), D-5 (approver), D-7, D-8, D-9, D-10
+(refunds), D-11, D-12, D-13, D-14, D-15, D-B (waitlist), D-C, D-D, D-E, D-F,
+D-17, D-27, D-29, D-30, D-32 (file caps are enforced in code but not ratified).
+
 ## 4. Decision Format (for future entries)
 
 When adding a decision, record:
