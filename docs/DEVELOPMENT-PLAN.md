@@ -89,7 +89,7 @@ All `TODO`. Order follows the plan above.
 
 ### Phase 6 — Supporting modules
 - [x] Prompt 18 — Committee & task management (committees, leads/members, tasks, least-privilege scoping, audited) — **tests green**
-- [ ] Prompt 19 — Department tour foundation
+- [x] Prompt 19 — Department tour foundation (destination, itinerary, consent, supervisor, groups/vehicles; reuses event registration/payment) — **tests green; seat allocation documented as post-MVP**
 - [ ] Prompt 20 — Notifications & announcements (in-app)
 - [ ] Prompt 21 — Basic reports & exports
 

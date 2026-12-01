@@ -827,9 +827,48 @@ Validation:
 
 Committee membership never grants event admin `[CONFIRMED]`.
 
+## 11. Department Tour Foundation
+
+### 11.0 Implementation notes (Prompt 19 — implemented)
+
+A tour is an **extension of an existing event** in the `Department Tour`
+category. Registration, payment configuration, tickets, and attendance are
+**reused unchanged** from the event modules — this module only stores
+tour-specific data. No registration/payment logic is duplicated.
+
+| Endpoint | Status | Notes |
+|---|---|---|
+| `GET /events/{id}/tour` | implemented | Tour details, itinerary, groups. Event read scope; supervisor contact is operational data. |
+| `PUT /events/{id}/tour` | implemented | Upsert (one per event). `event:update` scope. Requires the event's category to be `department-tour` (`422 not_a_tour_event`). |
+| `POST /events/{id}/tour/itinerary` | implemented | Activity, optional location, optional time, order index. |
+| `DELETE /events/{id}/tour/itinerary/{itemId}` | implemented | — |
+| `POST /events/{id}/tour/groups` | implemented | Name, capacity, vehicle info (basic transport data). |
+| `DELETE /events/{id}/tour/groups/{groupId}` | implemented | — |
+
+**Tour dates** are the parent event's `startAt`/`endAt` — not duplicated.
+
+**Consent** is a per-tour flag (`consentRequired`); the consent *document upload*
+reuses the shared media + registration-document path.
+
+**MVP scope boundary (documented while implementing):**
+
+| Item | MVP | Post-MVP |
+|---|---|---|
+| Destination, description | ✅ | — |
+| Itinerary items | ✅ | — |
+| Consent requirement flag | ✅ | — |
+| Single primary supervisor + contact | ✅ (schema has one pair) | Multiple supervisors |
+| Groups + vehicle info + capacity | ✅ (basic) | — |
+| Per-participant group membership | ❌ | ✅ (`tour_group_members`) |
+| **Seat allocation** | ❌ | ✅ per §11.2 |
+| Tour announcements | ✅ via shared event announcements | — |
+
+Seat allocation and group-membership assignment are **not implemented** — they
+require new tables and were explicitly deferred by `PROJECT_CONTEXT.md` §11.2.
+
 ---
 
-## 11. Reports & Dashboard
+## 12. Reports & Dashboard
 
 | ID | Method & path | Purpose | Auth | Permission / scope | Success | Key errors |
 |---|---|---|---|---|---|---|
