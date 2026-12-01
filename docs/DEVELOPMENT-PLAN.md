@@ -95,7 +95,7 @@ All `TODO`. Order follows the plan above.
 
 ### Phase 7 — Quality & release
 - [x] Prompt 22 — End-to-end integration review (`docs/INTEGRATION-REVIEW.md`); all findings fixed with regression tests — **tests green**
-- [ ] Prompt 23 — Security & authorization audit
+- [x] Prompt 23 — Security & authorization audit (`docs/SECURITY-AUDIT.md`); SEC-1/SEC-2/SEC-4 fixed with probes — **tests green; SEC-3 and D-A open**
 - [ ] Prompt 24 — Test-suite review
 - [ ] Prompt 25 — API documentation & handover
 - [ ] Prompt 26 — Deployment readiness (plan only; no deploy)

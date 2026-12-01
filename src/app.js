@@ -16,10 +16,16 @@ export function createApp() {
   app.disable('x-powered-by');
 
   app.use(helmet());
+
+  // SEC-2 (security audit): a reflect-all origin (`*`) must never be combined
+  // with credentials — that lets any site call the API from a user's browser.
+  // Authentication is Bearer-token based, so credentials are only meaningful for
+  // an explicit origin allow-list.
+  const reflectAll = env.corsOrigins === '*';
   app.use(
     cors({
-      origin: env.corsOrigins === '*' ? true : env.corsOrigins,
-      credentials: true,
+      origin: reflectAll ? true : env.corsOrigins,
+      credentials: !reflectAll,
     }),
   );
 

@@ -27,11 +27,42 @@ function assertCanManage(principal, event) {
   throw new NotFoundError('Event not found');
 }
 
+/**
+ * Read access to payment CONFIGURATION (fee, methods, receiver accounts).
+ *
+ * This is NOT participant payment data. Anyone who may configure the event's
+ * payments — or verify them — may read the configuration. Kept separate from
+ * `assertCanRead` so the SEC-1 tightening below does not lock a Dept Admin out
+ * of the settings it is allowed to edit.
+ */
+function assertCanReadConfig(principal, event) {
+  if (principal.isSuperAdmin) return;
+  if (event.departmentId && principal.departmentPermissions.has(event.departmentId)) {
+    const g = principal.departmentPermissions.get(event.departmentId);
+    if (g.has('payment:configure') || g.has('payment:read_assigned') || g.has('event:update') || g.has('*')) return;
+  }
+  if (principal.eventPermissions.has(event.id)) {
+    const g = principal.eventPermissions.get(event.id);
+    if (g.has('payment:configure') || g.has('payment:read_assigned') || g.has('*')) return;
+  }
+  throw new NotFoundError('Event not found');
+}
+
+/**
+ * Read access to participant PAYMENT DATA (amounts, references, submissions,
+ * proofs).
+ *
+ * SEC-1/SEC-4 (security audit): this must NOT be satisfied by
+ * `payment:configure`. Configuring an event's fee is a different capability from
+ * reading a participant's proof-of-payment. Only `payment:read_assigned` — held
+ * by the PAYMENT_VERIFIER event assignment and Super Admin — qualifies, per
+ * ROLE-PERMISSIONS §4.4 and decision D-F.
+ */
 function assertCanRead(principal, event) {
   if (principal.isSuperAdmin) return;
   if (event.departmentId && principal.departmentPermissions.has(event.departmentId)) {
     const g = principal.departmentPermissions.get(event.departmentId);
-    if (g.has('payment:read_assigned') || g.has('payment:configure') || g.has('*')) return;
+    if (g.has('payment:read_assigned') || g.has('*')) return;
   }
   if (principal.eventPermissions.has(event.id)) {
     const g = principal.eventPermissions.get(event.id);
@@ -68,7 +99,7 @@ export async function getPaymentConfig(principal, eventId) {
   const prisma = getPrisma();
   const event = await prisma.event.findUnique({ where: { id: eventId }, select: { id: true, departmentId: true } });
   if (!event) throw new NotFoundError('Event not found');
-  assertCanRead(principal, event);
+  assertCanReadConfig(principal, event);
 
   const config = await prisma.eventPaymentConfig.findUnique({
     where: { eventId },
