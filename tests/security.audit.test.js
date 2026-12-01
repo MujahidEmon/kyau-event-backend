@@ -204,7 +204,7 @@ suite('Security audit — probes', () => {
 
   it('I6: IDOR by guessing an arbitrary uuid yields 404, not data', async () => {
     const tok = await helpers.token(ids.stA);
-    const randomId = '11111111-2222-3333-4444-555555555555';
+    const randomId = '11111111-2222-4333-8444-555555555555';
     const reg = await request(app).get(`/api/v1/registrations/${randomId}`).set(auth(tok));
     const sub = await request(app).get(`/api/v1/payment-submissions/${randomId}`).set(auth(tok));
     expect(reg.status).toBe(404);
@@ -251,7 +251,7 @@ suite('Security audit — probes', () => {
     const stTok = await helpers.token(ids.stA);
     const reg = await request(app).get('/api/v1/registrations/me').set(auth(stTok));
     const someReg = reg.body.data[0];
-    const res = await request(app).post(`/api/v1/payment-submissions/${'11111111-2222-3333-4444-555555555555'}/verify`)
+    const res = await request(app).post(`/api/v1/payment-submissions/${'11111111-2222-4333-8444-555555555555'}/verify`)
       .set(auth(stTok)).send({});
     expect([403, 404]).toContain(res.status);
     expect(someReg).toBeTruthy();
@@ -259,13 +259,13 @@ suite('Security audit — probes', () => {
 
   it('P2: dept admin (not assigned verifier) cannot verify (403)', async () => {
     const tok = await helpers.token(ids.daA);
-    const res = await request(app).post('/api/v1/payment-submissions/11111111-2222-3333-4444-555555555555/verify')
+    const res = await request(app).post('/api/v1/payment-submissions/11111111-2222-4333-8444-555555555555/verify')
       .set(auth(tok)).send({});
     expect([403, 404]).toContain(res.status);
   });
 
   it('P3: unauthenticated cannot read a proof endpoint (401)', async () => {
-    const res = await request(app).get('/api/v1/payment-submissions/11111111-2222-3333-4444-555555555555/proof');
+    const res = await request(app).get('/api/v1/payment-submissions/11111111-2222-4333-8444-555555555555/proof');
     expect(res.status).toBe(401);
   });
 

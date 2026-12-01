@@ -285,7 +285,7 @@ suite('Registrations integration (real DB)', () => {
   it('rejects an answer for an unknown form field (422)', async () => {
     const event = await makeEvent();
     const res = await registerAs(ids.s2, event.id, {
-      answers: [{ formFieldId: '99999999-9999-9999-9999-999999999999', value: 'x' }],
+      answers: [{ formFieldId: '99999999-9999-4999-8999-999999999999', value: 'x' }],
     });
     expect(res.status).toBe(422);
   });

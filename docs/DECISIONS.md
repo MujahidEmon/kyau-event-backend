@@ -79,6 +79,7 @@ Carried from `PROJECT_CONTEXT.md` §16 plus items this planning surfaced. "Gates
 | ID | Decision | Why it matters | Gates |
 |---|---|---|---|
 | D-A | Payment-reference dedup scope: global per `(method, ref)`, per event, or per participant? | Determines the unique index and false-positive rate. | payments schema |
+| **D-A (resolved)** | **GLOBAL per `(method, reference_normalized)`**, enforced by `payment_reference_unique` (excluding REJECTED). Rationale: a real MFS/bank reference identifies exactly one transaction, so it can never legitimately appear on two submissions. Cross-method collisions also conflict. | — | `prisma/sql/init_constraints.sql`, `payments.service.js` |
 | D-B | Waiting list in MVP; does a waitlisted entry consume capacity? | Changes capacity accounting (`registered_count` semantics). | registration |
 | D-C | Amount tolerance: exact match required, or under/over-payment → resubmission? | Payment validation rule. | payment submission |
 | D-D | Is proof upload always required, or configurable per event? | §5.6 says "whether proof is required" → assume configurable; confirm. | payments config |

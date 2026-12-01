@@ -70,15 +70,15 @@ describe('attendance payload validation', () => {
 
   it('QR rejects a client-supplied eventId or staff id', () => {
     expect(
-      qrCheckinSchema.safeParse({ token: 'x'.repeat(43), eventId: '11111111-1111-1111-1111-111111111111' }).success,
+      qrCheckinSchema.safeParse({ token: 'x'.repeat(43), eventId: '11111111-1111-4111-8111-111111111111' }).success,
     ).toBe(false);
   });
 
   it('manual check-in requires a registrationId and a reason', () => {
-    expect(manualCheckinSchema.safeParse({ registrationId: '11111111-1111-1111-1111-111111111111' }).success).toBe(false);
+    expect(manualCheckinSchema.safeParse({ registrationId: '11111111-1111-4111-8111-111111111111' }).success).toBe(false);
     expect(
       manualCheckinSchema.safeParse({
-        registrationId: '11111111-1111-1111-1111-111111111111',
+        registrationId: '11111111-1111-4111-8111-111111111111',
         reason: 'phone battery dead',
       }).success,
     ).toBe(true);

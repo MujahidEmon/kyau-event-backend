@@ -146,7 +146,7 @@ suite('Events integration (real DB)', () => {
     const res = await request(app)
       .post('/api/v1/events')
       .set('Authorization', `Bearer ${token}`)
-      .send(eventBody({ categoryId: '99999999-9999-9999-9999-999999999999' }));
+      .send(eventBody({ categoryId: '99999999-9999-4999-8999-999999999999' }));
     expect(res.status).toBe(404);
   });
 

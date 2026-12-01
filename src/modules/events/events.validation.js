@@ -32,9 +32,19 @@ const baseEventFields = {
  *   endAt > startAt
  *   registrationCloseAt <= startAt
  *   registrationOpenAt < registrationCloseAt
+ *
+ * Defensive: zod v4 may run this refinement even when an individual field
+ * failed to parse, in which case the value is still a raw string. Only compare
+ * values that are actually Dates.
  */
+const asDate = (v) => (v instanceof Date && !Number.isNaN(v.getTime()) ? v : null);
+
 function refineWindow(data, ctx) {
-  const { startAt, endAt, registrationOpenAt, registrationCloseAt } = data;
+  const startAt = asDate(data.startAt);
+  const endAt = asDate(data.endAt);
+  const registrationOpenAt = asDate(data.registrationOpenAt);
+  const registrationCloseAt = asDate(data.registrationCloseAt);
+
   if (startAt && endAt && endAt.getTime() <= startAt.getTime()) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['endAt'], message: 'endAt must be after startAt' });
   }
@@ -57,19 +67,27 @@ function refineWindow(data, ctx) {
 export const createEventSchema = z.object(baseEventFields).strict().superRefine(refineWindow);
 
 // Update: all fields optional, but window rules still apply when provided.
-export const updateEventSchema = z
-  .object({
-    ...Object.fromEntries(
-      Object.entries(baseEventFields).map(([key, schema]) => [key, schema.optional()]),
-    ),
-  })
+//
+// NOTE: the create-only `.default()` values must be stripped here. Wrapping a
+// defaulted field in `.optional()` still applies the default, so a PATCH body of
+// `{}` would silently reset visibility/audience/timezone. We therefore build the
+// update schema from defaultless variants.
+const updateEventFields = {
+  ...Object.fromEntries(
+    Object.entries(baseEventFields).map(([key, schema]) => [
+      key,
+      // `.default(...)` produces a ZodDefault; unwrap it before making optional.
+      schema.def?.innerType ? schema.def.innerType.optional() : schema.optional(),
+    ]),
+  ),
+};
+
+const updateEventObject = z
+  .object(updateEventFields)
   .strict()
-  .superRefine((data, ctx) => {
-    if (Object.keys(data).length === 0) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide at least one field to update' });
-    }
-    refineWindow(data, ctx);
-  });
+  .refine((data) => Object.keys(data).length > 0, { message: 'Provide at least one field to update' });
+
+export const updateEventSchema = updateEventObject.superRefine(refineWindow);
 
 export const rejectEventSchema = z.object({
   reason: z.string().trim().min(5).max(500),

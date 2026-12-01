@@ -47,6 +47,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS tickets_active_unique
   ON tickets (registration_id)
   WHERE status = 'ACTIVE';
 
--- NOTE: The duplicate-payment-reference unique index is intentionally NOT
--- created here. Its scope (global / per-event / per-participant) is open
--- decision D-A and must be resolved before it is added. See docs/DECISIONS.md.
+-- Duplicate-payment-reference prevention.
+--
+-- Decision D-A (dedup scope) was open. The distinguishing fact: a real MFS/bank
+-- reference identifies exactly ONE transaction, so the same reference can never
+-- legitimately appear on two submissions — regardless of event or participant.
+-- The strict, fraud-safe reading is therefore GLOBAL per (method, reference).
+--
+-- Rejected submissions are excluded so a genuinely-rejected reference can be
+-- corrected and resubmitted (preserving the audit trail of the rejection).
+CREATE UNIQUE INDEX IF NOT EXISTS payment_reference_unique
+  ON payment_submissions (method, reference_normalized)
+  WHERE status NOT IN ('REJECTED');

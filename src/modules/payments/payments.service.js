@@ -218,31 +218,34 @@ export async function deleteMethodAccount(principal, configId, accountId, { ip }
 // ---------------------------------------------------------------------------
 
 /**
- * Detect a duplicate reference using the approved normalization strategy.
+ * Pre-check for a duplicate transaction reference.
  *
- * D-A (scope) is unresolved, so this performs an EVENT-WIDE check (narrower than
- * global, wider than per-participant) and reports a conflict. It deliberately
- * does not rely on a unique index so a later decision can change the scope
- * without a schema migration clause being wrong.
+ * D-A was resolved to a GLOBAL scope per (method, reference_normalized): a real
+ * MFS/bank reference identifies exactly one transaction, so the same reference
+ * can never legitimately appear on two submissions in any event. The database
+ * unique index `payment_reference_unique` is the authoritative guard; this
+ * pre-check only produces a friendlier error before the insert.
+ *
+ * Returns { suspicious, existingMethod } when the reference exists under a
+ * DIFFERENT method (a provider-format collision the caller must treat as a
+ * conflict as well).
  */
 async function assertReferenceNotDuplicate(prisma, eventId, method, normalized, excludeSubmissionId = null) {
+  void eventId;
   const existing = await prisma.paymentSubmission.findFirst({
     where: {
       referenceNormalized: normalized,
       ...(excludeSubmissionId ? { id: { not: excludeSubmissionId } } : {}),
-      // Never treat a rejected submission's reference as claimed.
+      // A rejected submission's reference is not claimed and may be corrected.
       status: { notIn: ['REJECTED'] },
-      registration: { eventId },
     },
     select: { id: true, method: true },
   });
 
   if (existing) {
-    // Same reference on the same method in this event is a hard duplicate.
     if (existing.method === method) {
       throw new ConflictError('This transaction reference has already been submitted', 'duplicate_payment_reference');
     }
-    // Same reference across a different method is suspicious; flag but allow.
     return { suspicious: true, existingMethod: existing.method };
   }
   return { suspicious: false };
@@ -305,22 +308,32 @@ export async function submitPayment(userId, registrationId, input, { ip } = {}) 
   }
 
   // Reference normalization + duplicate detection.
+  //
+  // The pre-check gives a friendly error; the DATABASE UNIQUE INDEX
+  // (`payment_reference_unique` on (method, reference_normalized)) is the
+  // authoritative guard against two concurrent submissions of the same
+  // reference. D-A was resolved to a global scope: a real transaction reference
+  // identifies exactly one transaction.
   const normalized = normalizeReference(input.reference);
   if (!isValidReference(normalized)) {
     throw new UnprocessableError('Transaction reference format is invalid', 'invalid_reference');
   }
   const dup = await assertReferenceNotDuplicate(prisma, registration.eventId, input.method, normalized);
   if (dup.suspicious) {
-    // Flagged, not blocked: different method, same reference. Recorded in the
-    // audit trail rather than rejected (provider formats differ).
+    // The same reference on a different method is now also a hard conflict: it
+    // cannot legitimately identify two transactions.
     await recordAudit({
       actorId: userId,
-      action: 'payment.reference.cross_method_flag',
+      action: 'payment.reference.cross_method_conflict',
       targetType: 'registration',
       targetId: registrationId,
       after: { method: input.method, existingMethod: dup.existingMethod },
       ip,
     });
+    throw new ConflictError(
+      'This transaction reference has already been submitted',
+      'duplicate_payment_reference',
+    );
   }
 
   // Proof: required if configured; must be an owned, PAYMENT_PROOF media asset.
@@ -337,22 +350,32 @@ export async function submitPayment(userId, registrationId, input, { ip } = {}) 
   }
 
   return prisma.$transaction(async (tx) => {
-    const submission = await tx.paymentSubmission.create({
-      data: {
-        registrationId,
-        method: input.method,
-        amount: input.amount,
-        senderAccount: input.senderAccount ?? null,
-        receiverAccount: input.receiverAccount ?? account.receiverAccount,
-        referenceRaw: input.reference,
-        referenceNormalized: normalized,
-        paidAt: input.paidAt ?? null,
-        proofMediaId,
-        note: input.note ?? null,
-        status: 'SUBMITTED',
-        submittedAt: new Date(),
-      },
-    });
+    let submission;
+    try {
+      submission = await tx.paymentSubmission.create({
+        data: {
+          registrationId,
+          method: input.method,
+          amount: input.amount,
+          senderAccount: input.senderAccount ?? null,
+          receiverAccount: input.receiverAccount ?? account.receiverAccount,
+          referenceRaw: input.reference,
+          referenceNormalized: normalized,
+          paidAt: input.paidAt ?? null,
+          proofMediaId,
+          note: input.note ?? null,
+          status: 'SUBMITTED',
+          submittedAt: new Date(),
+        },
+      });
+    } catch (err) {
+      // Concurrent submission of the same reference: the unique index is the
+      // authoritative guard (see payment_reference_unique).
+      if (err?.code === 'P2002' || /payment_reference_unique/.test(err?.message ?? '')) {
+        throw new ConflictError('This transaction reference has already been submitted', 'duplicate_payment_reference');
+      }
+      throw err;
+    }
 
     await tx.registration.update({ where: { id: registrationId }, data: { paymentStatus: 'SUBMITTED' } });
 

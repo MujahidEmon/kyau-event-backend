@@ -109,8 +109,8 @@ describe('createRegistrationSchema', () => {
   it('accepts answers with value or valueJson', () => {
     const res = createRegistrationSchema.safeParse({
       answers: [
-        { formFieldId: '11111111-1111-1111-1111-111111111111', value: 'Computer Science' },
-        { formFieldId: '22222222-2222-2222-2222-222222222222', valueJson: ['AI', 'Robotics'] },
+        { formFieldId: '11111111-1111-4111-8111-111111111111', value: 'Computer Science' },
+        { formFieldId: '22222222-2222-4222-8222-222222222222', valueJson: ['AI', 'Robotics'] },
       ],
     });
     expect(res.success).toBe(true);
@@ -118,14 +118,14 @@ describe('createRegistrationSchema', () => {
 
   it('rejects an answer with neither value nor valueJson', () => {
     const res = createRegistrationSchema.safeParse({
-      answers: [{ formFieldId: '11111111-1111-1111-1111-111111111111' }],
+      answers: [{ formFieldId: '11111111-1111-4111-8111-111111111111' }],
     });
     expect(res.success).toBe(false);
   });
 
   it('IGNORES/rejects a client-supplied userId (no mass assignment)', () => {
     const res = createRegistrationSchema.safeParse({
-      userId: '99999999-9999-9999-9999-999999999999',
+      userId: '99999999-9999-4999-8999-999999999999',
     });
     expect(res.success).toBe(false);
   });

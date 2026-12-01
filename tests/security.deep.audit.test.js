@@ -128,13 +128,64 @@ suite('Security — deeper probes', () => {
     expect(okRes.status).toBe(200);
   });
 
-  it('SK3: a SCANNER can reach attendee personal names through the attendance list', async () => {
+  it('SK3 (SEC-3 fixed): a SCANNER sees check-in metadata but not participant names', async () => {
     const scTok = await helpers.token(ids.sc);
     const res = await request(app).get(`/api/v1/events/${ids.ev}/attendance`).set(auth(scTok));
-    // Scanner has attendance:read_assigned, which is arguably intended, but the
-    // response includes participant full names.
-    console.log('SK3 scanner attendance list =', res.status);
-    expect([200, 403]).toContain(res.status);
+    expect(res.status).toBe(200);
+    // A scanner is not a manager → names withheld, and the meta says so.
+    expect(res.body.meta.namesIncluded).toBe(false);
+    const body = JSON.stringify(res.body);
+    expect(body).not.toContain('SK Student A');
+  });
+
+  it('SK3b (SEC-3 fixed): an organizer DOES see participant names', async () => {
+    const orgTok = await helpers.token(ids.org);
+    const res = await request(app).get(`/api/v1/events/${ids.ev}/attendance`).set(auth(orgTok));
+    expect(res.status).toBe(200);
+    expect(res.body.meta.namesIncluded).toBe(true);
+  });
+
+  it('SK11 (D-A fixed): duplicate payment reference is rejected globally, including concurrently', async () => {
+    // Two different students submit the SAME reference concurrently.
+    const now = Date.now();
+    const ev = await prisma.event.create({ data: {
+      title: 'SK Test DupRef', slug: `sk-dupref-${now}`, description: 'x', categoryId: ids.cat,
+      departmentId: ids.d, createdById: ids.org, status: 'PUBLISHED', visibility: 'PRIVATE', venue: 'H', timezone: 'Asia/Dhaka',
+      startAt: new Date(now + 10 * 864e5), endAt: new Date(now + 10 * 864e5 + 36e5),
+      registrationOpenAt: new Date(now - 864e5), registrationCloseAt: new Date(now + 8 * 864e5),
+      capacity: 10, requiresApproval: false,
+    } });
+    const cfg = await prisma.eventPaymentConfig.create({ data: { eventId: ev.id, isPaid: true, feeAmount: 500, currency: 'BDT', proofRequired: false, paymentDeadline: new Date(now + 5 * 864e5) } });
+    await prisma.paymentMethodAccount.create({ data: { configId: cfg.id, method: 'BKASH', receiverAccount: '01812345678' } });
+
+    const t1 = await helpers.token(ids.sta);
+    const t2 = await helpers.token(ids.stb);
+    const r1 = await request(app).post(`/api/v1/events/${ev.id}/registrations`).set(auth(t1)).send({});
+    const r2 = await request(app).post(`/api/v1/events/${ev.id}/registrations`).set(auth(t2)).send({});
+
+    const REF = 'SK-DUP-RACE-1';
+    const results = await Promise.all([
+      request(app).post(`/api/v1/registrations/${r1.body.data.id}/payments`).set(auth(t1))
+        .send({ method: 'BKASH', amount: 500, reference: REF }),
+      request(app).post(`/api/v1/registrations/${r2.body.data.id}/payments`).set(auth(t2))
+        .send({ method: 'BKASH', amount: 500, reference: REF }),
+    ]);
+    if (!results.some((r) => r.status === 201)) {
+      console.log('SK11 regs:', r1.status, r2.status);
+      console.log('SK11 results:', results.map((r) => `${r.status}:${JSON.stringify(r.body).slice(0, 160)}`).join('\n'));
+    }
+
+    const created = results.filter((r) => r.status === 201);
+    expect(created.length).toBe(1);
+    const conflicts = results.filter((r) => r.status === 409);
+    expect(conflicts.length).toBe(1);
+
+    // The stored reference is NORMALIZED (hyphens stripped), so query by the
+    // normalized form, not the raw input.
+    const count = await prisma.paymentSubmission.count({
+      where: { referenceNormalized: REF.replace(/[^A-Za-z0-9]/g, '').toUpperCase() },
+    });
+    expect(count).toBe(1);
   });
 
   it('SK4: registration for a PRIVATE, non-published event is refused', async () => {

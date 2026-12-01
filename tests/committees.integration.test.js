@@ -239,7 +239,7 @@ suite('Committees integration (real DB)', () => {
 
     // Cannot approve registrations
     const approve = await request(app)
-      .post(`/api/v1/registrations/00000000-0000-0000-0000-000000000000/approve`)
+      .post(`/api/v1/registrations/00000000-0000-4000-8000-000000000000/approve`)
       .set(auth(token));
     expect([403, 404]).toContain(approve.status);
   });

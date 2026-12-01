@@ -268,7 +268,7 @@ suite('Notifications integration (real DB)', () => {
     // failures: call it with an invalid recipient id (FK violation).
     const { notifyOne } = await import('../src/modules/notifications/notifications.service.js');
     const result = await notifyOne(
-      '00000000-0000-0000-0000-000000000000',
+      '00000000-0000-4000-8000-000000000000',
       'REGISTRATION_STATUS',
       't',
       'b',

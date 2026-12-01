@@ -298,6 +298,19 @@ export async function listEventAttendance(principal, eventId, query) {
   if (query.method) where.method = query.method;
   if (query.q) where.registration = { user: { fullName: { contains: query.q, mode: 'insensitive' } } };
 
+  // SEC-3 (security audit): a SCANNER operates a door and does not need the
+  // full participant roll with names. Only callers with a management-level
+  // grant (department admin, organizer, Super Admin) receive names; a scanner
+  // receives registration ids and check-in metadata, supporting feature parity
+  // for "who has been checked in" without widening PII exposure.
+  const canSeeNames =
+    principal.isSuperAdmin ||
+    principal.departmentPermissions.has(event.departmentId) ||
+    (principal.eventPermissions.has(eventId) &&
+      [...principal.eventPermissions.get(eventId)].some(
+        (k) => k === 'registration:read_participant_data' || k === 'attendance:correct' || k === '*',
+      ));
+
   const [total, rows] = await prisma.$transaction([
     prisma.attendanceRecord.count({ where }),
     prisma.attendanceRecord.findMany({
@@ -309,13 +322,13 @@ export async function listEventAttendance(principal, eventId, query) {
         id: true,
         method: true,
         checkedInAt: true,
-        registration: { select: { id: true, user: { select: { fullName: true } } } },
+        registration: { select: { id: true, ...(canSeeNames ? { user: { select: { fullName: true } } } : {}) } },
         checkedInBy: { select: { id: true, fullName: true } },
       },
     }),
   ]);
 
-  return { data: rows, meta: buildPaginationMeta({ page, limit, total }) };
+  return { data: rows, meta: { ...buildPaginationMeta({ page, limit, total }), namesIncluded: canSeeNames } };
 }
 
 export async function getMyAttendance(userId, query) {

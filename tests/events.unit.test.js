@@ -97,8 +97,8 @@ describe('deriveEventState', () => {
 const validEvent = {
   title: 'AI Research Seminar',
   description: 'A seminar about AI',
-  categoryId: '11111111-1111-1111-1111-111111111111',
-  departmentId: '22222222-2222-2222-2222-222222222222',
+  categoryId: '11111111-1111-4111-8111-111111111111',
+  departmentId: '22222222-2222-4222-8222-222222222222',
   startAt: '2026-12-10T09:00:00Z',
   endAt: '2026-12-10T13:00:00Z',
   registrationOpenAt: '2026-11-25T00:00:00Z',

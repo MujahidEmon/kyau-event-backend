@@ -159,18 +159,27 @@ Documented in `DECISIONS.md`; needs D-A to close properly.
   `assertCanRead` (only verifiers may read participant payment data). Both
   directions are now asserted.
 - **SEC-2**: CORS no longer enables credentials when the origin list is `*`.
+- **SEC-3 resolved**: the attendance list returns participant names only to
+  callers with a management-level grant. A SCANNER still receives registration
+  ids and check-in metadata, and `meta.namesIncluded` reports which view was
+  returned.
+- **D-A resolved**: duplicate transaction references are now enforced by a
+  global unique index `payment_reference_unique (method, reference_normalized)
+  WHERE status <> 'REJECTED'`. The pre-check remains for friendly errors; the
+  unique violation is mapped to `409 duplicate_payment_reference`, closing the
+  concurrent-submission race.
 - Regression tests: `tests/security.audit.test.js` (27 probes),
   `tests/security.deep.audit.test.js` (10 probes), `tests/security.cors.test.js`.
-
-**Not changed (need product-owner ruling):** SEC-3 (scanner sees names),
-duplicate-reference unique index (D-A).
 
 ## Verification
 
 - Full suite: **524 passed / 524**, 37 files.
 - `npx eslint .` — clean.
+- Dependency audit: `zod` upgraded 3.25 → 4.6.7, resolving
+  GHSA-mrhx-c7xc-m3w5 (memory exhaustion while validating oversized
+  constrained collections — a DoS reachable through request validation).
 
 **This audit does not declare the application secure.** It states which specific
-attacks were executed and the result. SEC-3 and the D-A race remain open, and no
-penetration test, dependency audit, or production configuration review has been
-performed beyond what is listed above.
+attacks were executed and the result. Remaining known gaps: no dependency audit
+of the Prisma toolchain advisories (dev-only), no penetration test, and no
+production configuration review.

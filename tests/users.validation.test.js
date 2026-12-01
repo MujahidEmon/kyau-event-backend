@@ -102,6 +102,6 @@ describe('list query validation', () => {
 describe('assignRoleSchema', () => {
   it('requires a uuid roleId', () => {
     expect(assignRoleSchema.safeParse({ roleId: 'not-a-uuid' }).success).toBe(false);
-    expect(assignRoleSchema.safeParse({ roleId: '11111111-1111-1111-1111-111111111111' }).success).toBe(true);
+    expect(assignRoleSchema.safeParse({ roleId: '11111111-1111-4111-8111-111111111111' }).success).toBe(true);
   });
 });

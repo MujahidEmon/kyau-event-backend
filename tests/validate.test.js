@@ -26,7 +26,7 @@ const schemas = {
   params: z.object({ id: z.string().uuid() }),
 };
 
-const UUID = '11111111-2222-3333-4444-555555555555';
+const UUID = '11111111-2222-4333-8444-555555555555';
 
 describe('validate middleware', () => {
   it('accepts valid body, query, and params', async () => {
