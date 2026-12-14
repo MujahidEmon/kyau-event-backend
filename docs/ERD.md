@@ -92,8 +92,8 @@ erDiagram
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
 | id | uuid | PK | |
-| name | text | not null, unique | Official names `[OPEN D-4]` |
-| code | text | not null, unique | Short identifier `[OPEN D-4]` |
+| name | text | not null, unique | Official names `[D-4 resolved 2026-12-14]` |
+| code | text | not null, unique | Short identifier `[D-4 resolved 2026-12-14]` |
 | status | department_status | not null default `ACTIVE` | `ACTIVE`/`INACTIVE` |
 | created_at, updated_at | timestamptz | not null | |
 
@@ -811,8 +811,8 @@ These must be resolved before the schema is implemented. Cross-referenced to [DE
 |---|---|---|
 | D-1 | Account provisioning | `users.status` default; whether self-registration endpoint exists |
 | D-2 | Authoritative identity (email / student_id / both) | unique constraints on `users` |
-| D-4 | Official departments | `departments` seed data |
-| D-5 | Event approver role; mandatory? | `events` approval fields usage; authz |
+| D-4 | Official departments | **Resolved 2026-12-14** — ten departments seeded (`ENG`, `CSE`, `BBA`, `PHR`, `BBT`, `MIC`, `EEE`, `LAW`, `MTE`, `ICT`). |
+| D-5 | Event approver role; mandatory? | **Resolved 2026-12-14** — two-stage HOD → Super Admin approval; see `STATE-TRANSITIONS.md` §1. |
 | D-6 | Auto vs reviewed registration | `events.requires_approval` semantics; `registrations.status` flow |
 | D-8 | Per-event payment methods/receivers | `event_payment_configs` / `payment_method_accounts` (assumed per-event) |
 | D-9 / D-F | Payment verifier assignment; dept-admin inherent? | `event_assignments` usage; authz only (no schema change) |
@@ -863,20 +863,68 @@ Because the Prisma schema DSL cannot express them, these are applied in the init
 
 | Item | Blocked by | Effect on schema |
 |---|---|---|
-| Duplicate-payment-reference unique index | **D-A** (scope: global / per-event / per-participant) | Only a **non-unique** index `(method, reference_normalized)` exists. Uniqueness deferred. |
-| `certificates`, `feedback_*`, `tour_group_members`, `push_tokens` | Post-MVP (§11.2) | Not modelled. |
+| Duplicate-payment-reference unique index | **D-A resolved** | Global partial unique index `payment_reference_unique` on `(method, reference_normalized)` where `status <> 'REJECTED'`. |
+| `tour_group_members`, `push_tokens` | Post-MVP (§11.2) | Not modelled. (`certificates` and `feedback_*` are implemented — see §14.) |
 | Session-level attendance (`attendance_records.session_id`) | **D-12** | Not modelled (event-wide attendance only). |
 | Waiting-list capacity semantics | **D-B** | `WAITLISTED` status exists; whether it consumes `registered_count` is a service-layer rule, not a schema change. |
 
 ### 13.5 Seeded data (idempotent, `prisma/seed.js`)
 
-- **7 roles**: `SUPER_ADMIN`, `DEPT_ADMIN`, `ORGANIZER`, `STUDENT`, `COMMITTEE_MEMBER`, `VOLUNTEER`, `GUEST` with their `scope_type`.
+- **9 roles**: `SUPER_ADMIN`, `DEPT_ADMIN` (Head of Department), `FACULTY`, `FACULTY_STAFF`, `ORGANIZER` (legacy FACULTY alias), `STUDENT`, `COMMITTEE_MEMBER`, `VOLUNTEER`, `GUEST` with their `scope_type`.
+- **10 departments**: English (`ENG`), Computer Science & Engineering (`CSE`), Business Administration (`BBA`), Pharmacy (`PHR`), Biochemistry & Biotechnology (`BBT`), Microbiology (`MIC`), Electrical & Electronics Engineering (`EEE`), Laws (`LAW`), Mechatronics Engineering (`MTE`), Information & Communication Technology (`ICT`).
 - **6 categories**: Seminar, Workshop, Conference, Training Session, Department Tour, Cultural Program.
 - **No users, no passwords, no demo business data** are seeded — safe for any environment including production.
 - Re-running is safe (`upsert` by natural key).
 
 ### 13.6 Migration status
 
-- Schema validated (`prisma validate`) and client generated (`prisma generate`).
-- **Migrations were NOT applied** — no `DATABASE_URL` was available (local PostgreSQL 19 requires `scram-sha-256` credentials that were not provided). Migration SQL has not been generated against a live database. See the Prompt 07 report for exact commands.
+- Schema validated (`npx prisma validate`) and client generated (`npx prisma generate`).
+- All migrations under `prisma/migrations/`, including
+  `20261214120000_approval_rbac_email_certificates`, apply with
+  `npx prisma migrate deploy` (CI and production path). Never run `migrate dev`
+  against production.
+- Integration suites run against a real PostgreSQL; see `./scripts/test-with-db.ps1`.
+
+---
+
+## 14. Additions — 2026-12-14 (approval, event RBAC, email, certificates)
+
+### 14.1 Event approval
+
+- `EventStatus` gains `PENDING_HOD_APPROVAL` and `PENDING_SUPER_ADMIN_APPROVAL`;
+  `SUBMITTED` is retained as a legacy status.
+- `event_status_history` gains `reviewer_authority`, `stage`, `decision`.
+- `events` gains `faculty_registration_enabled` (default false),
+  `students_must_register` (default true), `attendance_mandatory` (default false).
+
+### 14.2 Event-scoped RBAC
+
+- `AssignmentType` gains `EVENT_ORGANIZER`, `ATTENDANCE_SCANNER`,
+  `REGISTRATION_MANAGER`, `FOOD_MANAGER`, `FINANCE_MANAGER`,
+  `CERTIFICATE_MANAGER`, `VOLUNTEER_COORDINATOR`, `EVENT_STAFF`.
+- `event_assignments` gains `custom_role_id` (FK → `event_custom_roles`,
+  `ON DELETE SET NULL`) and `updated_at`; `assignment_type` is nullable.
+  `CHECK` enforces exactly one of `assignment_type` / `custom_role_id`.
+- `event_custom_roles` — per-event named permission bundle
+  (`permissions JSONB`, unique `(event_id, name)`).
+- `event_assignment_history` — append-only `ASSIGNED` / `UPDATED` / `REVOKED`
+  rows with an actor and permission snapshot.
+- `users.employee_id` (unique, nullable) for faculty/staff lookup.
+
+### 14.3 Email
+
+- `EmailStatus` enum (`PENDING`, `SENT`, `FAILED`, `SKIPPED`).
+- `email_outbox` — `dedupe_key` unique, optional `event_id`, recipient, subject,
+  template, `payload JSONB`, status, attempts, last error, next attempt, sent time.
+  Payload is cleared after successful delivery because it may hold a one-time
+  ticket token.
+
+### 14.4 Constraints and indexes
+
+- `event_assignments_role_source_check` (exactly one role source).
+- `event_assignments_custom_role_unique` partial unique
+  `(event_id, user_id, custom_role_id) WHERE custom_role_id IS NOT NULL`.
+- `email_outbox_dedupe_key_key` unique; `(status, next_attempt_at)` and
+  `event_id` indexes.
+- `event_assignment_history (event_id, created_at)` index.
 

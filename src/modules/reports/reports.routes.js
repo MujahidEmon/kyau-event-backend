@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../../middlewares/authenticate.js';
 import { policy } from '../../middlewares/access-policy.js';
 import { validate } from '../../middlewares/validate.js';
-import { eventIdParamsSchema, participantQuerySchema } from './reports.validation.js';
+import { eventIdParamsSchema, participantQuerySchema, departmentIdParamsSchema } from './reports.validation.js';
 import * as controller from './reports.controller.js';
 
 // Mounted under /events/:eventId/reports
@@ -62,4 +62,21 @@ eventReportsRouter.get(
   validate({ params: eventIdParamsSchema, query: participantQuerySchema }),
   readGuard,
   controller.participants,
+);
+
+// Department / institution roll-ups. Mounted under /reports.
+export const reportsRouter = Router();
+reportsRouter.use(authenticate());
+
+reportsRouter.get(
+  '/departments/:departmentId/summary',
+  validate({ params: departmentIdParamsSchema }),
+  policy(['report:read_dept', 'event:read_dept'], { mode: 'any', scope: 'any' }),
+  controller.departmentSummary,
+);
+
+reportsRouter.get(
+  '/institution/summary',
+  policy('report:read_any', { scope: 'global' }),
+  controller.institutionSummary,
 );

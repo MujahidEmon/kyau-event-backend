@@ -1,49 +1,19 @@
 import { getPrisma } from '../../config/prisma.js';
 import {
   ConflictError,
-  ForbiddenError,
   NotFoundError,
   UnprocessableError,
 } from '../../utils/app-error.js';
 import { hashToken } from '../../utils/crypto.js';
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
+import { assertEventPermission, can } from '../access-control/access-control.service.js';
 import {
   isWithinCheckinWindow,
   CHECKIN_EVENT_STATUSES,
-  MANUAL_CHECKIN_ASSIGNMENTS,
 } from './attendance.constants.js';
 
 const SORTABLE = ['checkedInAt', 'createdAt'];
-
-/**
- * Authoritative staff check for an event.
- *
- * The caller must be assigned to THIS event, as SCANNER or ORGANIZER (the two
- * assignment types that carry attendance permissions). An assignment to another
- * event grants nothing here. Super Admin may operate anywhere.
- *
- * @param {'QR'|'MANUAL'} method
- */
-async function assertEventStaff(prisma, principal, eventId, method) {
-  if (principal.isSuperAdmin) return;
-
-  const assignments = await prisma.eventAssignment.findMany({
-    where: { eventId, userId: principal.userId },
-    select: { assignmentType: true },
-  });
-  const types = new Set(assignments.map((a) => a.assignmentType));
-
-  if (method === 'QR') {
-    if (types.has('SCANNER') || types.has('ORGANIZER')) return;
-    throw new ForbiddenError('You are not assigned to scan for this event');
-  }
-
-  // MANUAL — D-26: operational assignment required; plain volunteer/committee
-  // membership is not sufficient.
-  if (MANUAL_CHECKIN_ASSIGNMENTS.some((t) => types.has(t))) return;
-  throw new ForbiddenError('You are not authorized to check in participants for this event');
-}
 
 function assertEventOpen(event) {
   if (!CHECKIN_EVENT_STATUSES.includes(event.status)) {
@@ -67,6 +37,7 @@ function scannerResponse(record, registration) {
     method: record.method,
     checkedInAt: record.checkedInAt,
     status: 'CHECKED_IN',
+    result: 'VALID',
   };
 }
 
@@ -98,7 +69,7 @@ export async function checkInWithQr(principal, eventId, rawToken, { ip = null } 
   });
   if (!event) throw new NotFoundError('Event not found');
 
-  await assertEventStaff(prisma, principal, eventId, 'QR');
+  await assertEventPermission(principal, eventId, 'attendance:checkin');
   assertEventOpen(event);
 
   const tokenHash = hashToken(rawToken);
@@ -177,7 +148,7 @@ export async function checkInManually(principal, eventId, { registrationId, reas
   });
   if (!event) throw new NotFoundError('Event not found');
 
-  await assertEventStaff(prisma, principal, eventId, 'MANUAL');
+  await assertEventPermission(principal, eventId, 'attendance:manual_checkin');
   assertEventOpen(event);
 
   return prisma.$transaction(async (tx) => {
@@ -229,22 +200,36 @@ export async function checkInManually(principal, eventId, { registrationId, reas
 }
 
 /**
- * Undo/reinstate/edit attendance. Append-only correction history; the record
- * itself is soft-toggled via deletion on UNDO (D-31: ticket used_at reset).
+ * Undo/reinstate/edit attendance. Append-only correction history.
+ *
+ * Authorization: `attendance:correct` (the route gate) must be matched by an
+ * object-level check. A department admin holds that key at DEPARTMENT scope but
+ * may hold no event assignment, so the event-staff-only check below would wrongly
+ * lock them out. Correcting therefore accepts an operational assignment OR a
+ * department/event grant for this event.
  */
-export async function correctAttendance(principal, attendanceId, { correctionType, reason }, { ip = null } = {}) {
+export async function correctAttendance(principal, attendanceId, { correctionType, reason, method, checkedInAt }, { ip = null } = {}) {
   const prisma = getPrisma();
 
   return prisma.$transaction(async (tx) => {
     const record = await tx.attendanceRecord.findUnique({
       where: { id: attendanceId },
-      select: { id: true, registrationId: true, eventId: true, method: true },
+      select: { id: true, registrationId: true, eventId: true, method: true, checkedInAt: true },
     });
     if (!record) throw new NotFoundError('Attendance record not found');
 
-    // Only event staff (QR/manual authority) may correct attendance.
-    const event = await tx.event.findUnique({ where: { id: record.eventId }, select: { id: true, departmentId: true } });
-    await assertEventStaff(tx, principal, record.eventId, 'MANUAL');
+    await assertEventPermission(principal, record.eventId, 'attendance:correct');
+
+    // EDIT changes fields on the live record; UNDO removes it and frees the
+    // ticket; REINSTATE is intentionally not a separate operation (reinstating a
+    // participant whose attendance was undone is done by checking them in again,
+    // which re-issues attendance and marks the ticket used).
+    if (correctionType === 'REINSTATE') {
+      throw new UnprocessableError(
+        'Attendance cannot be reinstated directly; check the participant in again instead',
+        'reinstatement_not_supported',
+      );
+    }
 
     await tx.attendanceCorrection.create({
       data: {
@@ -254,7 +239,7 @@ export async function correctAttendance(principal, attendanceId, { correctionTyp
         actorId: principal.userId,
         eventId: record.eventId,
         registrationId: record.registrationId,
-        snapshot: { method: record.method },
+        snapshot: { method: record.method, checkedInAt: record.checkedInAt },
       },
     });
 
@@ -265,14 +250,22 @@ export async function correctAttendance(principal, attendanceId, { correctionTyp
         data: { usedAt: null, usedById: null },
       });
       await tx.attendanceRecord.delete({ where: { id: attendanceId } });
+    } else if (correctionType === 'EDIT') {
+      await tx.attendanceRecord.update({
+        where: { id: attendanceId },
+        data: {
+          ...(method !== undefined ? { method } : {}),
+          ...(checkedInAt !== undefined ? { checkedInAt } : {}),
+        },
+      });
     }
 
     await recordAudit(
-      { actorId: principal.userId, action: `attendance.correction.${correctionType.toLowerCase()}`, targetType: 'registration', targetId: record.registrationId, after: { attendanceId, reason }, ip },
+      { actorId: principal.userId, action: `attendance.correction.${correctionType.toLowerCase()}`, targetType: 'registration', targetId: record.registrationId, after: { attendanceId, reason, method, checkedInAt }, ip },
       tx,
     );
 
-    return { attendanceId, correctionType, reason, eventId: event.id, recordedAt: new Date() };
+    return { attendanceId, correctionType, reason, eventId: record.eventId, recordedAt: new Date() };
   });
 }
 
@@ -281,16 +274,14 @@ export async function listEventAttendance(principal, eventId, query) {
   const event = await prisma.event.findUnique({ where: { id: eventId }, select: { id: true, departmentId: true } });
   if (!event) throw new NotFoundError('Event not found');
 
-  // Staff-only read (QR or manual authority, or department admin via read key).
+  // Staff-only read. A caller with the capability elsewhere but no grant on
+  // THIS event gets 404 so the event's existence is not disclosed.
   if (!principal.isSuperAdmin) {
-    const assignments = await prisma.eventAssignment.findMany({
-      where: { eventId, userId: principal.userId },
-      select: { assignmentType: true },
+    const allowed = can(principal, 'attendance:read_assigned', {
+      eventId,
+      departmentId: event.departmentId,
     });
-    const hasAssignment = assignments.length > 0;
-    const deptGranted = principal.departmentPermissions.get(event.departmentId);
-    const canReadDept = deptGranted && (deptGranted.has('attendance:read_assigned') || deptGranted.has('*'));
-    if (!hasAssignment && !canReadDept) throw new NotFoundError('Event not found');
+    if (!allowed) throw new NotFoundError('Event not found');
   }
 
   const { page, limit, skip, take } = getPagination(query);
@@ -305,11 +296,11 @@ export async function listEventAttendance(principal, eventId, query) {
   // for "who has been checked in" without widening PII exposure.
   const canSeeNames =
     principal.isSuperAdmin ||
-    principal.departmentPermissions.has(event.departmentId) ||
-    (principal.eventPermissions.has(eventId) &&
-      [...principal.eventPermissions.get(eventId)].some(
-        (k) => k === 'registration:read_participant_data' || k === 'attendance:correct' || k === '*',
-      ));
+    can(principal, ['registration:read_participant_data', 'attendance:correct'], {
+      mode: 'any',
+      eventId,
+      departmentId: event.departmentId,
+    });
 
   const [total, rows] = await prisma.$transaction([
     prisma.attendanceRecord.count({ where }),

@@ -2,6 +2,21 @@ import { success } from '../../utils/response.js';
 import { sendCsv, safeFilename } from '../../utils/csv.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
 import * as service from './reports.service.js';
+import * as dashboard from '../dashboard/dashboard.service.js';
+
+// ---------------------------------------------------------------------------
+// Department / institution roll-ups (PROJECT_CONTEXT §5.13, §5.17)
+// ---------------------------------------------------------------------------
+
+export async function departmentSummary(req, res) {
+  const data = await dashboard.departmentSummary(req.principal, req.validated.params.departmentId);
+  return success(res, { message: 'OK', data });
+}
+
+export async function institutionSummary(req, res) {
+  const data = await dashboard.institutionSummary(req.principal);
+  return success(res, { message: 'OK', data });
+}
 
 // ---------------------------------------------------------------------------
 // JSON summaries

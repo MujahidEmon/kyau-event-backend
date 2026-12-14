@@ -38,17 +38,31 @@ enum RoleScope {
 }
 
 enum AssignmentType {
+  // Legacy assignment types (kept for existing rows and clients).
   ORGANIZER
   PAYMENT_VERIFIER
   COMMITTEE_LEAD
   COMMITTEE_MEMBER
   VOLUNTEER
   SCANNER
+  // Event-scoped operational roles (PROJECT_CONTEXT §5 + prompt §6).
+  EVENT_ORGANIZER
+  ATTENDANCE_SCANNER
+  REGISTRATION_MANAGER
+  FOOD_MANAGER
+  FINANCE_MANAGER
+  CERTIFICATE_MANAGER
+  VOLUNTEER_COORDINATOR
+  EVENT_STAFF
 }
 
 enum EventStatus {
   DRAFT
+  // Legacy single-stage submission. Kept so existing rows and clients keep
+  // working; new submissions use the two-stage statuses below.
   SUBMITTED
+  PENDING_HOD_APPROVAL
+  PENDING_SUPER_ADMIN_APPROVAL
   APPROVED
   REJECTED
   PUBLISHED
@@ -160,6 +174,43 @@ enum MediaPurpose {
   OTHER
 }
 
+enum CertificateStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum FeedbackQuestionType {
+  RATING
+  TEXT
+  SINGLE_CHOICE
+  MULTI_CHOICE
+}
+
+enum VenueStatus {
+  ACTIVE
+  INACTIVE
+}
+
+// A venue allocation is the request/booking lifecycle for a physical room.
+// PENDING  — created by a department (Head of Department) and awaiting review.
+// APPROVED — accepted by a Super Admin; this is what makes the room "booked".
+// REJECTED — declined with a reason; the event may request another room.
+// CANCELLED— withdrawn by the requester or event owner before/after approval.
+enum VenueAllocationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+// Email outbox delivery state (Resend). SKIPPED means no provider is configured.
+enum EmailStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED
+}
+
 // ---------------------------------------------------------------------------
 // Identity, roles, departments, assignments (ERD §2.1)
 // ---------------------------------------------------------------------------
@@ -176,6 +227,10 @@ model Department {
   events    Event[]
   userRoles UserRole[]
 
+  // Rooms owned by the department (null owner = university-wide room).
+  venues              Venue[]
+  requestedAllocations VenueAllocation[]
+
   @@index([status])
   @@map("departments")
 }
@@ -185,6 +240,8 @@ model User {
   fullName     String     @map("full_name")
   email        String     @unique @db.Citext
   studentId    String?    @unique @map("student_id")
+  // Faculty/staff identifier used for assignments and directory search.
+  employeeId   String?    @unique @map("employee_id")
   phone        String?
   passwordHash String     @map("password_hash")
   departmentId String?    @map("department_id") @db.Uuid
@@ -216,6 +273,14 @@ model User {
   paymentReviews           PaymentReview[]
   eventStatusChanges       EventStatusHistory[]
   registrationStatusChanges RegistrationStatusHistory[]
+  issuedCertificates       Certificate[]              @relation("CertificateIssuer")
+  feedbackSubmissions      FeedbackSubmission[]
+  createdVenues            Venue[]                    @relation("VenueCreator")
+  venueAllocationsRequested VenueAllocation[]         @relation("VenueAllocationRequester")
+  venueAllocationsReviewed  VenueAllocation[]         @relation("VenueAllocationReviewer")
+  eventCustomRolesCreated   EventCustomRole[]          @relation("EventCustomRoleCreator")
+  assignmentHistory         EventAssignmentHistory[]  @relation("AssignmentHistoryUser")
+  assignmentActions         EventAssignmentHistory[]  @relation("AssignmentHistoryActor")
 
   @@index([departmentId])
   @@index([status])
@@ -314,21 +379,70 @@ model PasswordResetToken {
 }
 
 model EventAssignment {
-  id                 String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  eventId            String         @map("event_id") @db.Uuid
-  userId             String         @map("user_id") @db.Uuid
-  assignmentType     AssignmentType @map("assignment_type")
-  permissionsOverride Json?         @map("permissions_override") @db.JsonB
-  assignedById       String?        @map("assigned_by") @db.Uuid
-  createdAt          DateTime       @default(now()) @map("created_at") @db.Timestamptz
+  id                 String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId            String          @map("event_id") @db.Uuid
+  userId             String          @map("user_id") @db.Uuid
+  // Exactly one of assignmentType / customRoleId is set (CHECK in migration SQL).
+  assignmentType     AssignmentType? @map("assignment_type")
+  customRoleId       String?         @map("custom_role_id") @db.Uuid
+  permissionsOverride Json?          @map("permissions_override") @db.JsonB
+  assignedById       String?         @map("assigned_by") @db.Uuid
+  createdAt          DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime        @updatedAt @map("updated_at") @db.Timestamptz
 
-  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event      Event           @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  customRole EventCustomRole? @relation(fields: [customRoleId], references: [id], onDelete: SetNull)
 
   @@unique([eventId, userId, assignmentType])
   @@index([userId])
   @@index([eventId])
+  @@index([customRoleId])
   @@map("event_assignments")
+}
+
+// A per-event, organizer-defined role with its own permission set. System roles
+// live in the static ASSIGNMENT_GRANTS catalog; custom roles are stored here so
+// an event can name its own team roles without changing application code.
+model EventCustomRole {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId     String   @map("event_id") @db.Uuid
+  name        String
+  description String?
+  permissions Json     @map("permissions") @db.JsonB
+  createdById String?  @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  event       Event             @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  createdBy   User?             @relation("EventCustomRoleCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  assignments EventAssignment[]
+
+  @@unique([eventId, name])
+  @@index([eventId])
+  @@map("event_custom_roles")
+}
+
+// Append-only history of team changes. Separate from audit_logs so an organizer
+// can review "who was added/changed/removed" for their event without audit access.
+model EventAssignmentHistory {
+  id                  String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId             String          @map("event_id") @db.Uuid
+  userId              String          @map("user_id") @db.Uuid
+  assignmentType      AssignmentType? @map("assignment_type")
+  customRoleId        String?         @map("custom_role_id") @db.Uuid
+  action              String          // ASSIGNED | UPDATED | REVOKED
+  actorId             String?         @map("actor_id") @db.Uuid
+  permissionsSnapshot Json?           @map("permissions_snapshot") @db.JsonB
+  createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz
+
+  event  Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user   User  @relation("AssignmentHistoryUser", fields: [userId], references: [id], onDelete: Cascade)
+  actor  User? @relation("AssignmentHistoryActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([eventId, createdAt])
+  @@index([userId])
+  @@map("event_assignment_history")
 }
 
 // ---------------------------------------------------------------------------
@@ -347,6 +461,12 @@ model EventCategory {
   @@map("event_categories")
 }
 
+// Venue / room booking (see docs/ERD.md §2.2a).
+//
+// An Event optionally references a first-class Venue (`venueId`). The plain
+// `venue` text column is retained as a fallback for off-campus locations that
+// are not managed rooms. A Venue is booked through a VenueAllocation request
+// that a Super Admin approves; only APPROVED allocations render as "booked".
 model Event {
   id                  String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   title               String
@@ -359,6 +479,7 @@ model Event {
   visibility          EventVisibility @default(PRIVATE)
   audience            EventAudience   @default(UNIVERSITY)
   venue               String?
+  venueId             String?         @map("venue_id") @db.Uuid
   timezone            String          @default("Asia/Dhaka")
   startAt             DateTime        @map("start_at") @db.Timestamptz
   endAt               DateTime        @map("end_at") @db.Timestamptz
@@ -367,6 +488,11 @@ model Event {
   capacity            Int
   registeredCount     Int             @default(0) @map("registered_count")
   requiresApproval    Boolean         @map("requires_approval")
+  allowWaitlist       Boolean         @default(false) @map("allow_waitlist")
+  // Registration/participation policy (prompt §5).
+  facultyRegistrationEnabled Boolean  @default(false) @map("faculty_registration_enabled")
+  studentsMustRegister Boolean        @default(true) @map("students_must_register")
+  attendanceMandatory Boolean         @default(false) @map("attendance_mandatory")
   coverMediaId        String?         @map("cover_media_id") @db.Uuid
   contactEmail        String?         @map("contact_email") @db.Citext
   contactPhone        String?         @map("contact_phone")
@@ -381,9 +507,13 @@ model Event {
   createdBy  User          @relation("EventCreator", fields: [createdById], references: [id], onDelete: Restrict)
   approvedBy User?         @relation("EventApprover", fields: [approvedById], references: [id], onDelete: SetNull)
   coverMedia MediaAsset?   @relation("EventCover", fields: [coverMediaId], references: [id], onDelete: SetNull)
+  venueRef   Venue?        @relation("EventVenue", fields: [venueId], references: [id], onDelete: SetNull)
 
+  venueAllocations   VenueAllocation[]
   statusHistory      EventStatusHistory[]
   assignments        EventAssignment[]
+  customRoles        EventCustomRole[]
+  assignmentHistory  EventAssignmentHistory[]
   sessions           EventSession[]
   speakers           EventSpeaker[]
   formFields         RegistrationFormField[]
@@ -394,22 +524,104 @@ model Event {
   committees         Committee[]
   tourDetails        TourDetails?
   announcements      Announcement[]
+  certificateConfig  EventCertificateConfig?
+  certificates       Certificate[]
+  feedbackForm       EventFeedbackForm?
+  feedbackSubmissions FeedbackSubmission[]
 
   @@index([status, departmentId])
   @@index([categoryId])
   @@index([startAt])
   @@index([visibility, status])
+  @@index([venueId])
   @@map("events")
 }
 
+// ---------------------------------------------------------------------------
+// Venues & room allocation (PROJECT_CONTEXT §5.4 venue management)
+// ---------------------------------------------------------------------------
+
+// A physical room or hall that can be booked for events. Managed manually by a
+// Super Admin; a department may own a room (or `departmentId` is null for a
+// university-wide room such as the Main Auditorium).
+model Venue {
+  id           String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name         String
+  // Building + room number, e.g. "Academic Building 2, Room 402".
+  location     String?
+  capacity     Int?
+  description  String?
+  departmentId String?     @map("department_id") @db.Uuid
+  status       VenueStatus @default(ACTIVE)
+  createdById  String?     @map("created_by") @db.Uuid
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt    DateTime    @updatedAt @map("updated_at") @db.Timestamptz
+
+  department  Department?      @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  createdBy   User?            @relation("VenueCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  allocations VenueAllocation[]
+  events      Event[]          @relation("EventVenue")
+
+  // Room names are unique per owning department; university-wide rooms
+  // (departmentId IS NULL) are kept unique by a partial index in migration SQL.
+  @@unique([departmentId, name])
+  @@index([status])
+  @@index([departmentId])
+  @@map("venues")
+}
+
+// A request to book a Venue for an event, reviewed by a Super Admin.
+//
+// Lifecycle: PENDING → APPROVED | REJECTED, and PENDING|APPROVED → CANCELLED.
+// Only ONE allocation per event may be APPROVED at a time (partial unique index
+// in migration SQL), and overlapping APPROVED bookings of the same venue are
+// rejected by a PostgreSQL exclusion constraint using a per-venue advisory
+// transaction lock in the service — see migrations for the range constraint.
+model VenueAllocation {
+  id            String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  venueId       String                @map("venue_id") @db.Uuid
+  eventId       String                @map("event_id") @db.Uuid
+  departmentId  String                @map("department_id") @db.Uuid
+  requestedById String                @map("requested_by") @db.Uuid
+  status        VenueAllocationStatus @default(PENDING)
+  // Booking window. Usually equal to the event window, but stored explicitly so
+  // a venue can be reserved for setup/teardown around the event itself.
+  startAt       DateTime              @map("start_at") @db.Timestamptz
+  endAt         DateTime              @map("end_at") @db.Timestamptz
+  purpose       String?
+  // Populated on review.
+  reviewedById  String?               @map("reviewed_by") @db.Uuid
+  reviewedAt    DateTime?             @map("reviewed_at") @db.Timestamptz
+  reviewNote    String?               @map("review_note")
+  createdAt     DateTime              @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime              @updatedAt @map("updated_at") @db.Timestamptz
+
+  venue       Venue      @relation(fields: [venueId], references: [id], onDelete: Restrict)
+  event       Event      @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  department  Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  requestedBy User       @relation("VenueAllocationRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  reviewedBy  User?      @relation("VenueAllocationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([eventId, status])
+  @@index([venueId, status])
+  @@index([venueId, startAt, endAt])
+  @@index([status, createdAt])
+  @@index([departmentId])
+  @@map("venue_allocations")
+}
+
 model EventStatusHistory {
-  id         String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  eventId    String      @map("event_id") @db.Uuid
-  fromStatus EventStatus? @map("from_status")
-  toStatus   EventStatus  @map("to_status")
-  actorId    String      @map("actor_id") @db.Uuid
-  reason     String?
-  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz
+  id                String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId           String      @map("event_id") @db.Uuid
+  fromStatus        EventStatus? @map("from_status")
+  toStatus          EventStatus  @map("to_status")
+  actorId           String      @map("actor_id") @db.Uuid
+  reason            String?
+  // Approval metadata (prompt §4). Null for non-approval transitions.
+  reviewerAuthority String?     @map("reviewer_authority")
+  stage             String?     @map("stage")
+  decision          String?     @map("decision")
+  createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamptz
 
   event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
   actor User  @relation(fields: [actorId], references: [id], onDelete: Restrict)
@@ -514,6 +726,8 @@ model Registration {
   // after a reissue); at most one is ACTIVE, enforced by a partial unique index.
   tickets   Ticket[]
   attendance AttendanceRecord?
+  certificates Certificate[]
+  feedbackSubmission FeedbackSubmission?
 
   // Partial unique index (event_id, user_id) WHERE status active lives in
   // migration SQL — see docs/ERD.md §7.
@@ -627,8 +841,10 @@ model PaymentSubmission {
   reviews      PaymentReview[]
   refunds      Refund[]
 
-  // Duplicate-reference unique index is BLOCKED on decision D-A (scope:
-  // global / per-event / per-participant). Do not create it until resolved.
+  // Duplicate-reference protection is a GLOBAL unique constraint
+  // `payment_reference_unique (method, reference_normalized) WHERE status <> 'REJECTED'`,
+  // added in migration SQL (D-A resolved). Prisma's DSL cannot express partial
+  // indexes; see docs/ERD.md §7 and docs/DECISIONS.md.
   @@index([registrationId])
   @@index([status])
   @@index([method, referenceNormalized])
@@ -927,4 +1143,150 @@ model AuditLog {
   @@index([actorId, createdAt])
   @@index([action])
   @@map("audit_logs")
+}
+
+// ---------------------------------------------------------------------------
+// Email outbox (Resend delivery with retry + status)
+// ---------------------------------------------------------------------------
+
+// Durable outbox so a slow/failed provider never blocks or rolls back a
+// registration, ticket, or certificate. `dedupeKey` makes retries idempotent.
+model EmailOutbox {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  dedupeKey     String      @unique @map("dedupe_key")
+  // Optional event association so staff can inspect delivery status without
+  // reading the (possibly sensitive) payload.
+  eventId       String?     @map("event_id") @db.Uuid
+  toEmail       String      @map("to_email") @db.Citext
+  subject       String
+  template      String
+  payload       Json?       @db.JsonB
+  status        EmailStatus @default(PENDING)
+  attempts      Int         @default(0)
+  lastError     String?     @map("last_error")
+  nextAttemptAt DateTime    @default(now()) @map("next_attempt_at") @db.Timestamptz
+  sentAt        DateTime?   @map("sent_at") @db.Timestamptz
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([status, nextAttemptAt])
+  @@index([eventId])
+  @@map("email_outbox")
+}
+
+// ---------------------------------------------------------------------------
+// Certificates (PROJECT_CONTEXT §5.14)
+// ---------------------------------------------------------------------------
+
+model EventCertificateConfig {
+  id                      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId                 String   @unique @map("event_id") @db.Uuid
+  enabled                 Boolean  @default(false)
+  title                   String
+  bodyTemplate            String?  @map("body_template")
+  minAttendancePercentage Int      @default(0) @map("min_attendance_percentage")
+  createdAt               DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt               DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@map("event_certificate_configs")
+}
+
+model Certificate {
+  id                String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  registrationId    String            @map("registration_id") @db.Uuid
+  eventId           String            @map("event_id") @db.Uuid
+  certificateNumber String            @unique @map("certificate_number")
+  // Public verification code (opaque, non-secret capability). Stable so the
+  // verification page/QR can be reproduced after issuance.
+  verificationCode  String            @unique @map("verification_code")
+  status            CertificateStatus @default(ACTIVE)
+  recipientName     String            @map("recipient_name")
+  eventTitle        String            @map("event_title")
+  issuedAt          DateTime          @map("issued_at") @db.Timestamptz
+  issuedById        String?           @map("issued_by") @db.Uuid
+  revokedAt         DateTime?         @map("revoked_at") @db.Timestamptz
+  revokedReason     String?           @map("revoked_reason")
+  reissuedFromId    String?           @unique @map("reissued_from_id") @db.Uuid
+
+  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  event        Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  issuedBy     User?        @relation("CertificateIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
+  reissuedFrom Certificate? @relation("CertificateReissue", fields: [reissuedFromId], references: [id], onDelete: SetNull)
+  reissuedTo   Certificate? @relation("CertificateReissue")
+
+  // At most one ACTIVE certificate per registration is enforced by the partial
+  // unique index `certificates_active_unique` in the migration SQL, mirroring
+  // the ticket reissue chain.
+  @@index([eventId, status])
+  @@index([registrationId])
+  @@map("certificates")
+}
+
+// ---------------------------------------------------------------------------
+// Feedback (PROJECT_CONTEXT §5.15)
+// ---------------------------------------------------------------------------
+
+model EventFeedbackForm {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId   String   @unique @map("event_id") @db.Uuid
+  isEnabled Boolean  @default(true) @map("is_enabled")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  event       Event                @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  questions   FeedbackQuestion[]
+  submissions FeedbackSubmission[]
+
+  @@map("event_feedback_forms")
+}
+
+model FeedbackQuestion {
+  id           String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  formId       String               @map("form_id") @db.Uuid
+  label        String
+  questionType FeedbackQuestionType @map("question_type")
+  options      Json?                @db.JsonB
+  isRequired   Boolean              @default(false) @map("is_required")
+  orderIndex   Int                  @default(0) @map("order_index")
+  createdAt    DateTime             @default(now()) @map("created_at") @db.Timestamptz
+
+  form    EventFeedbackForm @relation(fields: [formId], references: [id], onDelete: Cascade)
+  answers FeedbackAnswer[]
+
+  @@index([formId, orderIndex])
+  @@map("feedback_questions")
+}
+
+model FeedbackSubmission {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  formId         String   @map("form_id") @db.Uuid
+  eventId        String   @map("event_id") @db.Uuid
+  registrationId String   @unique @map("registration_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  form         EventFeedbackForm @relation(fields: [formId], references: [id], onDelete: Cascade)
+  event        Event             @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  registration Registration      @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  answers      FeedbackAnswer[]
+
+  @@index([eventId])
+  @@map("feedback_submissions")
+}
+
+model FeedbackAnswer {
+  id           String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  submissionId String  @map("submission_id") @db.Uuid
+  questionId   String  @map("question_id") @db.Uuid
+  rating       Int?
+  value        String?
+  valueJson    Json?   @map("value_json") @db.JsonB
+
+  submission FeedbackSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  question   FeedbackQuestion   @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([submissionId, questionId])
+  @@map("feedback_answers")
 }

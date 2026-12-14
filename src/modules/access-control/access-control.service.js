@@ -1,5 +1,5 @@
 import { getPrisma } from '../../config/prisma.js';
-import { ForbiddenError } from '../../utils/app-error.js';
+import { ForbiddenError, NotFoundError } from '../../utils/app-error.js';
 import { hasPermission } from '../../utils/permissions.js';
 import {
   ASSIGNMENT_GRANTS,
@@ -32,7 +32,14 @@ export async function resolvePrincipal(userId) {
       id: true,
       departmentId: true,
       userRoles: { select: { role: { select: { name: true } }, departmentId: true } },
-      assignments: { select: { eventId: true, assignmentType: true, permissionsOverride: true } },
+      assignments: {
+        select: {
+          eventId: true,
+          assignmentType: true,
+          permissionsOverride: true,
+          customRole: { select: { permissions: true } },
+        },
+      },
       committeeMemberships: {
         select: {
           roleInCommittee: true,
@@ -86,10 +93,19 @@ export async function resolvePrincipal(userId) {
 
   for (const assignment of user.assignments) {
     if (!assignmentsByEvent.has(assignment.eventId)) assignmentsByEvent.set(assignment.eventId, new Set());
-    assignmentsByEvent.get(assignment.eventId).add(assignment.assignmentType);
+    if (assignment.assignmentType) {
+      assignmentsByEvent.get(assignment.eventId).add(assignment.assignmentType);
+    }
 
-    const granted = ASSIGNMENT_GRANTS[assignment.assignmentType] ?? [];
+    const granted = assignment.assignmentType
+      ? (ASSIGNMENT_GRANTS[assignment.assignmentType] ?? [])
+      : [];
     addTo(eventPermissions, assignment.eventId, granted);
+
+    // Custom roles carry their own permission set, scoped to this event only.
+    if (Array.isArray(assignment.customRole?.permissions)) {
+      addTo(eventPermissions, assignment.eventId, assignment.customRole.permissions);
+    }
 
     if (Array.isArray(assignment.permissionsOverride)) {
       addTo(eventPermissions, assignment.eventId, assignment.permissionsOverride);
@@ -201,4 +217,51 @@ export function eventIdsFor(principal, required) {
     if (hasPermission(granted, required)) ids.push(eventId);
   }
   return ids;
+}
+
+/**
+ * Classify a user for participation rules (student vs faculty vs faculty staff).
+ * This is a classification helper, never an authorization gate.
+ */
+export async function resolveUserKind(userId) {
+  const prisma = getPrisma();
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { userRoles: { select: { role: { select: { name: true } } } } },
+  });
+  const roles = new Set((user?.userRoles ?? []).map((ur) => ur.role.name));
+  return {
+    roles,
+    isStudent: roles.has('STUDENT'),
+    isFaculty: roles.has('FACULTY') || roles.has('ORGANIZER'),
+    isFacultyStaff: roles.has('FACULTY_STAFF'),
+  };
+}
+
+/**
+ * Object-level event permission check (the prompt's `requireEventPermission`).
+ *
+ * Accepts a grant at event scope or at the event's department scope, so an HOD
+ * or department admin can perform the action without an explicit assignment.
+ * Deny by default. Throws 403 when the caller has no applicable grant.
+ *
+ * Call this from services after loading the event; never trust the URL event id.
+ */
+export async function assertEventPermission(principal, eventId, required, { mode = 'all', departmentId } = {}) {
+  if (!principal) throw new ForbiddenError();
+  if (principal.isSuperAdmin) return;
+
+  let deptId = departmentId;
+  if (deptId === undefined) {
+    const prisma = getPrisma();
+    const event = await prisma.event.findUnique({
+      where: { id: eventId },
+      select: { departmentId: true },
+    });
+    if (!event) throw new NotFoundError('Event not found');
+    deptId = event.departmentId;
+  }
+
+  if (can(principal, required, { mode, eventId, departmentId: deptId })) return;
+  throw new ForbiddenError('You do not have permission for this event');
 }

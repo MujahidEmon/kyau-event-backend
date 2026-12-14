@@ -153,6 +153,15 @@ export function policy(required, { mode = 'all', scope = 'auto', allowSelf } = {
 }
 
 /**
+ * Require an event-scoped permission. Event id comes from `req.params.eventId`
+ * (or the caller-supplied option). Services must still perform an independent
+ * object-level check.
+ */
+export function requireEventPermission(permission, options = {}) {
+  return policy(permission, { mode: 'all', scope: 'event', ...options });
+}
+
+/**
  * Require that the caller owns a user-scoped resource (self).
  * Throws 404 (not 403) for other users' resources to avoid existence leaks.
  */

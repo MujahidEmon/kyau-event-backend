@@ -48,6 +48,11 @@ export async function revokeRole(req, res) {
   return success(res, { message: 'Role revoked', data: result });
 }
 
+export async function createPasswordReset(req, res) {
+  const result = await service.createPasswordReset(req.principal, req.validated.params.id, actor(req));
+  return success(res, { message: 'Password reset token issued; deliver it out of band', data: result });
+}
+
 export async function listRoles(req, res) {
   const roles = await service.listUserRoles(req.principal, req.validated.params.id);
   return success(res, { message: 'OK', data: roles });

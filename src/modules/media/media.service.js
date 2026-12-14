@@ -59,4 +59,26 @@ export async function getOwnedMedia(userId, id) {
   return asset;
 }
 
+/**
+ * Fetch a media asset the caller owns AND that was uploaded for the expected
+ * purpose. Attaching another user's file (or a file uploaded for a different
+ * purpose, e.g. a payment proof reused as a registration document) is rejected
+ * with 422 so the attempt is visible rather than silently accepted.
+ */
+export async function getOwnedMediaForPurpose(userId, id, purpose) {
+  const asset = await getOwnedMedia(userId, id);
+  if (asset.purpose !== purpose) {
+    const err = new Error('Media purpose mismatch');
+    err.validationErrors = [
+      {
+        field: 'documentMediaIds',
+        code: 'invalid_purpose',
+        message: `File ${id} was not uploaded as ${purpose}`,
+      },
+    ];
+    throw err;
+  }
+  return asset;
+}
+
 export { VALID_PURPOSES };

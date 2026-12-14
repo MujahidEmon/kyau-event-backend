@@ -114,6 +114,9 @@ const schemas = {
         enum: ['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'PUBLISHED', 'CANCELLED', 'COMPLETED', 'ARCHIVED'],
       },
       visibility: { type: 'string', enum: ['PUBLIC', 'PRIVATE'] },
+      venue: { type: 'string', nullable: true, description: 'Free-text location (off-campus or unmanaged)' },
+      venueId: { type: 'string', format: 'uuid', nullable: true, description: 'Managed room from the Venue catalogue' },
+      venueRef: { type: 'object', nullable: true, description: 'Resolved managed venue { id, name, location, capacity }' },
       startAt: { type: 'string', format: 'date-time' },
       endAt: { type: 'string', format: 'date-time' },
       capacity: { type: 'integer' },
@@ -149,6 +152,51 @@ const schemas = {
       qrPayload: { type: 'string', description: 'Identical to token — the value to encode in the QR.' },
     },
   },
+  Venue: {
+    type: 'object',
+    properties: {
+      id: { type: 'string', format: 'uuid' },
+      name: { type: 'string' },
+      location: { type: 'string', nullable: true },
+      capacity: { type: 'integer', nullable: true },
+      description: { type: 'string', nullable: true },
+      departmentId: { type: 'string', format: 'uuid', nullable: true, description: 'null = university-wide room' },
+      status: { type: 'string', enum: ['ACTIVE', 'INACTIVE'] },
+      booked: { type: 'boolean', description: 'True while an APPROVED booking is in progress right now' },
+      nextBooking: {
+        type: 'object',
+        nullable: true,
+        properties: {
+          allocationId: { type: 'string', format: 'uuid' },
+          eventId: { type: 'string', format: 'uuid' },
+          eventTitle: { type: 'string' },
+          eventSlug: { type: 'string' },
+          startAt: { type: 'string', format: 'date-time' },
+          endAt: { type: 'string', format: 'date-time' },
+          ongoing: { type: 'boolean' },
+        },
+      },
+    },
+  },
+  VenueAllocation: {
+    type: 'object',
+    properties: {
+      id: { type: 'string', format: 'uuid' },
+      venueId: { type: 'string', format: 'uuid' },
+      eventId: { type: 'string', format: 'uuid' },
+      departmentId: { type: 'string', format: 'uuid' },
+      status: { type: 'string', enum: ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'] },
+      startAt: { type: 'string', format: 'date-time' },
+      endAt: { type: 'string', format: 'date-time' },
+      purpose: { type: 'string', nullable: true },
+      reviewNote: { type: 'string', nullable: true },
+      reviewedAt: { type: 'string', format: 'date-time', nullable: true },
+      venue: { type: 'object' },
+      event: { type: 'object' },
+      requestedBy: { type: 'object' },
+      reviewedBy: { type: 'object', nullable: true },
+    },
+  },
 };
 
 export const openapiSpec = {
@@ -174,7 +222,7 @@ export const openapiSpec = {
     { name: 'Auth' }, { name: 'Users' }, { name: 'Departments' }, { name: 'Event Categories' },
     { name: 'Events' }, { name: 'Registrations' }, { name: 'Payments' }, { name: 'Tickets' },
     { name: 'Attendance' }, { name: 'Committees' }, { name: 'Tours' }, { name: 'Notifications' },
-    { name: 'Reports' }, { name: 'Media' }, { name: 'System' },
+    { name: 'Venues' }, { name: 'Reports' }, { name: 'Media' }, { name: 'System' },
   ],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -237,11 +285,24 @@ export const openapiSpec = {
         responses: { ...responses.noContent(), ...responses.badRequest(), ...responses.unauthorized(), ...responses.tooMany() },
       },
     },
+    '/auth/register': {
+      post: {
+        tags: ['Auth'], summary: 'Self-registration (opt-in)', security: [],
+        description: 'Enabled only when ALLOW_SELF_REGISTRATION=true (D-1 resolved). Creates a PENDING STUDENT that an administrator must activate. Otherwise 501.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['fullName', 'password'], properties: { fullName: { type: 'string' }, email: { type: 'string', format: 'email' }, studentId: { type: 'string' }, phone: { type: 'string' }, departmentId: { type: 'string', format: 'uuid' }, password: { type: 'string', minLength: 8, maxLength: 128 } }, description: 'Exactly one of email or studentId.' } } } },
+        responses: { ...responses.created({ type: 'object' }), ...responses.badRequest(), ...responses.conflict(), ...responses.unavailable(), ...responses.tooMany() },
+      },
+    },
     '/auth/password/forgot': {
-      post: { tags: ['Auth'], summary: 'Password reset request (unavailable)', security: [], responses: { ...responses.unavailable(), ...responses.tooMany() } },
+      post: { tags: ['Auth'], summary: 'Password reset request by email (unavailable)', security: [], description: 'No email/SMS provider is configured (D-3). Use POST /users/{id}/password-reset instead.', responses: { ...responses.unavailable(), ...responses.tooMany() } },
     },
     '/auth/password/reset': {
-      post: { tags: ['Auth'], summary: 'Password reset (unavailable)', security: [], responses: { ...responses.unavailable() } },
+      post: {
+        tags: ['Auth'], summary: 'Complete an admin-issued password reset', security: [],
+        description: 'Consumes a single-use token from POST /users/{id}/password-reset. Bumps tokenVersion and revokes all refresh tokens.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['token', 'newPassword'], properties: { token: { type: 'string' }, newPassword: { type: 'string', minLength: 8, maxLength: 128 } } } } } },
+        responses: { ...responses.noContent(), ...responses.badRequest(), ...responses.tooMany() },
+      },
     },
 
     // --------------------------------------------------------------- Users
@@ -284,6 +345,14 @@ export const openapiSpec = {
         description: 'Deactivation bumps tokenVersion, revoking live access tokens.',
         requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['status'], properties: { status: { type: 'string', enum: ['ACTIVE', 'INACTIVE'] } } } } } },
         responses: { ...responses.ok({ type: 'object' }), ...responses.notFound() },
+      },
+    },
+    '/users/{id}/password-reset': {
+      parameters: [idParam()],
+      post: {
+        tags: ['Users'], summary: 'Issue a password-reset token (admin)', security: [bearerAuth],
+        description: 'Returns a single-use token (valid 1 hour) exactly once, for out-of-band delivery. Requires user:update in scope.',
+        responses: { ...responses.ok({ type: 'object' }), ...responses.forbidden(), ...responses.notFound() },
       },
     },
     '/users/{id}/roles': {
@@ -399,7 +468,7 @@ export const openapiSpec = {
             security: [bearerAuth],
             description:
               action === 'approve' || action === 'reject'
-                ? 'Super Admin only until decision D-5 names an approver role.'
+                ? 'Final approval stage. Super Admin only; the HOD first stage is POST /events/{id}/hod-approve|hod-reject.'
                 : action === 'cancel'
                   ? 'Cancelling revokes all issued tickets, cancels active registrations and notifies participants.'
                   : `Valid per the event state machine; an illegal transition returns 409.`,
@@ -412,6 +481,24 @@ export const openapiSpec = {
         },
       ]),
     ),
+    '/events/{id}/hod-approve': {
+      parameters: [idParam()],
+      post: {
+        tags: ['Events'], summary: 'HOD first-stage approval', security: [bearerAuth],
+        description: 'The department HOD approves a faculty submission; it then moves to PENDING_SUPER_ADMIN_APPROVAL. Self-approval is forbidden (403 self_approval_forbidden).',
+        requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { note: { type: 'string' } } } } } },
+        responses: { ...responses.ok({ $ref: '#/components/schemas/Event' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.conflict() },
+      },
+    },
+    '/events/{id}/hod-reject': {
+      parameters: [idParam()],
+      post: {
+        tags: ['Events'], summary: 'HOD first-stage rejection', security: [bearerAuth],
+        description: 'Rejects a faculty submission at the HOD stage. A reason is required. Self-approval is forbidden.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5 } } } } } },
+        responses: { ...responses.ok({ $ref: '#/components/schemas/Event' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.conflict() },
+      },
+    },
     '/events/{id}/registration-window': {
       parameters: [idParam()],
       patch: {
@@ -420,6 +507,71 @@ export const openapiSpec = {
         requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['registrationCloseAt'], properties: { registrationOpenAt: { type: 'string', format: 'date-time' }, registrationCloseAt: { type: 'string', format: 'date-time' } } } } } },
         responses: { ...responses.ok({ $ref: '#/components/schemas/Event' }), ...responses.conflict(), ...responses.unprocessable() },
       },
+    },
+
+    // ------------------------------------------------------ Staff assignments
+    '/events/{eventId}/assignments': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: {
+        tags: ['Events'], summary: 'List event staff assignments', security: [bearerAuth],
+        description: 'Requires event:assign_staff at department or event scope. Grants are scoped to THIS event only.',
+        responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.forbidden(), ...responses.notFound() },
+      },
+      post: {
+        tags: ['Events'], summary: 'Assign event staff', security: [bearerAuth],
+        description: 'Assigns a catalog event role (EVENT_ORGANIZER / ATTENDANCE_SCANNER / REGISTRATION_MANAGER / FOOD_MANAGER / FINANCE_MANAGER / CERTIFICATE_MANAGER / VOLUNTEER_COORDINATOR / EVENT_STAFF, plus legacy types) or a custom event role. Permissions are scoped to THIS event only. A caller may only grant permissions they hold.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['userId'], properties: { userId: { type: 'string', format: 'uuid' }, assignmentType: { type: 'string', enum: ['EVENT_ORGANIZER', 'ATTENDANCE_SCANNER', 'REGISTRATION_MANAGER', 'FOOD_MANAGER', 'FINANCE_MANAGER', 'CERTIFICATE_MANAGER', 'VOLUNTEER_COORDINATOR', 'EVENT_STAFF', 'ORGANIZER', 'PAYMENT_VERIFIER', 'COMMITTEE_LEAD', 'COMMITTEE_MEMBER', 'VOLUNTEER', 'SCANNER'] }, customRoleId: { type: 'string', format: 'uuid' }, permissions: { type: 'array', items: { type: 'string' } } }, oneOf: [{ required: ['assignmentType'] }, { required: ['customRoleId'] }] } } } },
+        responses: { ...responses.created({ type: 'object' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.notFound(), ...responses.conflict() },
+      },
+    },
+    '/events/{eventId}/assignments/{assignmentId}': {
+      parameters: [idParam('eventId', 'Event id'), idParam('assignmentId', 'Assignment id')],
+      patch: {
+        tags: ['Events'], summary: 'Change an event staff assignment', security: [bearerAuth],
+        description: 'Changes the role source and/or permission override. A caller may only grant permissions they hold for the event (403 permission_escalation).',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { assignmentType: { type: 'string' }, customRoleId: { type: 'string', format: 'uuid', nullable: true }, permissions: { type: 'array', items: { type: 'string' }, nullable: true } } } } } },
+        responses: { ...responses.ok({ type: 'object' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.notFound(), ...responses.conflict() },
+      },
+      delete: {
+        tags: ['Events'], summary: 'Remove an event staff assignment', security: [bearerAuth],
+        description: 'Revokes the assignment and every permission it granted for the event. The change is recorded in assignment history.',
+        responses: { ...responses.noContent(), ...responses.forbidden(), ...responses.notFound() },
+      },
+    },
+    '/events/{eventId}/assignments/history': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: {
+        tags: ['Events'], summary: 'Assignment history', security: [bearerAuth],
+        description: 'Append-only ASSIGNED/UPDATED/REVOKED records for the event team.',
+        parameters: [...pagination],
+        responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.forbidden(), ...responses.notFound() },
+      },
+    },
+    '/events/{eventId}/assignable-users': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: {
+        tags: ['Events'], summary: 'Search users assignable to the event', security: [bearerAuth],
+        description: 'Event-scoped directory search (name/studentId/employeeId/email), filtered by role and department. ACTIVE users only. Requires event:assign_staff.',
+        parameters: [...pagination,
+          { name: 'q', in: 'query', schema: { type: 'string' } },
+          { name: 'role', in: 'query', schema: { type: 'string', enum: ['STUDENT', 'FACULTY', 'FACULTY_STAFF'] } },
+          { name: 'departmentId', in: 'query', schema: { type: 'string', format: 'uuid' } }],
+        responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.forbidden(), ...responses.notFound() },
+      },
+    },
+    '/events/{eventId}/event-roles': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: { tags: ['Events'], summary: 'List custom event roles', security: [bearerAuth], responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.forbidden(), ...responses.notFound() } },
+      post: {
+        tags: ['Events'], summary: 'Create a custom event role', security: [bearerAuth],
+        description: 'A named permission bundle scoped to this event. A caller may only grant permissions they hold (403 permission_escalation).',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['name', 'permissions'], properties: { name: { type: 'string' }, description: { type: 'string' }, permissions: { type: 'array', items: { type: 'string' } } } } } } },
+        responses: { ...responses.created({ type: 'object' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.conflict() },
+      },
+    },
+    '/events/{eventId}/event-roles/{roleId}': {
+      parameters: [idParam('eventId', 'Event id'), idParam('roleId', 'Custom role id')],
+      delete: { tags: ['Events'], summary: 'Delete a custom event role', security: [bearerAuth], description: 'Blocked (409 role_in_use) while the role is still assigned.', responses: { ...responses.noContent(), ...responses.forbidden(), ...responses.notFound(), ...responses.conflict() } },
     },
 
     // ------------------------------------------------------- Registrations
@@ -626,7 +778,31 @@ export const openapiSpec = {
       delete: { tags: ['Committees'], summary: 'Delete a task', security: [bearerAuth], responses: { ...responses.noContent(), ...responses.forbidden() } },
     },
 
-    // ---------------------------------------------------------------- Tours
+    // ------------------------------------------------------------ Sessions
+    '/events/{eventId}/sessions': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: { tags: ['Sessions'], summary: 'List sessions', security: [bearerAuth], description: 'Ordered by orderIndex then start time. Managers see all; an assigned staff member needs event read scope.', responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.notFound() } },
+      post: { tags: ['Sessions'], summary: 'Create a session', security: [bearerAuth], description: 'Session times must fall within the parent event window (422 otherwise).', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['title', 'startAt', 'endAt'], properties: { title: { type: 'string' }, description: { type: 'string' }, startAt: { type: 'string', format: 'date-time' }, endAt: { type: 'string', format: 'date-time' }, venue: { type: 'string' }, orderIndex: { type: 'integer', minimum: 0 } } } } } }, responses: { ...responses.created({ type: 'object' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.unprocessable() } },
+    },
+    '/events/{eventId}/sessions/{sessionId}': {
+      parameters: [idParam('eventId', 'Event id'), idParam('sessionId', 'Session id')],
+      patch: { tags: ['Sessions'], summary: 'Update a session', security: [bearerAuth], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object' } } } }, responses: { ...responses.ok({ type: 'object' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.notFound(), ...responses.unprocessable() } },
+      delete: { tags: ['Sessions'], summary: 'Delete a session', security: [bearerAuth], description: 'Speakers linked to the session are unlinked, not deleted.', responses: { ...responses.noContent(), ...responses.forbidden(), ...responses.notFound() } },
+    },
+
+    // ------------------------------------------------------------ Speakers
+    '/events/{eventId}/speakers': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: { tags: ['Speakers'], summary: 'List speakers', security: [bearerAuth], responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.notFound() } },
+      post: { tags: ['Speakers'], summary: 'Add a speaker', security: [bearerAuth], description: 'Creates the speaker record and links it to the event (optionally to one of its sessions).', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, designation: { type: 'string' }, organization: { type: 'string' }, bio: { type: 'string' }, photoMediaId: { type: 'string', format: 'uuid' }, sessionId: { type: 'string', format: 'uuid' } } } } } }, responses: { ...responses.created({ type: 'object' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.unprocessable() } },
+    },
+    '/events/{eventId}/speakers/{speakerId}': {
+      parameters: [idParam('eventId', 'Event id'), idParam('speakerId', 'Speaker id')],
+      patch: { tags: ['Speakers'], summary: 'Update a speaker', security: [bearerAuth], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object' } } } }, responses: { ...responses.ok({ type: 'object' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.notFound(), ...responses.unprocessable() } },
+      delete: { tags: ['Speakers'], summary: 'Remove a speaker from the event', security: [bearerAuth], responses: { ...responses.noContent(), ...responses.forbidden(), ...responses.notFound() } },
+    },
+
+    // --------------------------------------------------------------- Tours
     '/events/{eventId}/tour': {
       parameters: [idParam('eventId', 'Event id')],
       get: { tags: ['Tours'], summary: 'Get tour details', security: [bearerAuth], responses: { ...responses.ok({ type: 'object' }), ...responses.notFound() } },
@@ -666,7 +842,209 @@ export const openapiSpec = {
       post: { tags: ['Notifications'], summary: 'Post an announcement', security: [bearerAuth], description: 'Requires event:update. Notifies confirmed registrants in-app after commit.', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['title', 'body'], properties: { title: { type: 'string' }, body: { type: 'string' } } } } } }, responses: { ...responses.created({ type: 'object' }), ...responses.forbidden() } },
     },
 
+    '/events/{eventId}/email-deliveries': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: {
+        tags: ['Notifications'], summary: 'Email delivery status', security: [bearerAuth],
+        description: 'Outbox delivery status for ticket/certificate emails. Recipient addresses are masked; message payloads are not returned. Requires report:read_assigned or event:update.',
+        parameters: [...pagination],
+        responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.forbidden(), ...responses.notFound() },
+      },
+    },
+
+    // ------------------------------------------------------------- Feedback
+    '/events/{eventId}/feedback-form': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: { tags: ['Feedback'], summary: 'Get the feedback form', security: [bearerAuth], responses: { ...responses.ok({ type: 'object' }), ...responses.notFound() } },
+      put: { tags: ['Feedback'], summary: 'Configure the feedback form', security: [bearerAuth], description: 'Requires event:update. Blocked once submissions exist (409).', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['questions'], properties: { isEnabled: { type: 'boolean' }, questions: { type: 'array', items: { type: 'object' } } } } } } }, responses: { ...responses.ok({ type: 'object' }), ...responses.badRequest(), ...responses.conflict(), ...responses.forbidden() } },
+    },
+    '/events/{eventId}/feedback': {
+      parameters: [idParam('eventId', 'Event id')],
+      post: { tags: ['Feedback'], summary: 'Submit feedback (confirmed participants)', security: [bearerAuth], description: 'One submission per registration. Requires feedback:submit_self.', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['answers'], properties: { answers: { type: 'array', items: { type: 'object' } } } } } } }, responses: { ...responses.created({ type: 'object' }), ...responses.badRequest(), ...responses.conflict(), ...responses.unprocessable() } },
+    },
+    '/events/{eventId}/feedback/summary': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: { tags: ['Feedback'], summary: 'Feedback aggregate summary', security: [bearerAuth], description: 'Per-question aggregates only; no participant identities.', responses: { ...responses.ok({ type: 'object' }), ...responses.forbidden(), ...responses.notFound() } },
+    },
+
+    // --------------------------------------------------------- Certificates
+    '/events/{eventId}/certificate-config': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: { tags: ['Certificates'], summary: 'Get certificate configuration', security: [bearerAuth], responses: { ...responses.ok({ type: 'object' }), ...responses.forbidden(), ...responses.notFound() } },
+      put: { tags: ['Certificates'], summary: 'Configure certificates', security: [bearerAuth], description: 'Eligibility is event-configurable via minAttendancePercentage.', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['title'], properties: { enabled: { type: 'boolean' }, title: { type: 'string' }, bodyTemplate: { type: 'string' }, minAttendancePercentage: { type: 'integer', minimum: 0, maximum: 100 } } } } } }, responses: { ...responses.ok({ type: 'object' }), ...responses.badRequest(), ...responses.forbidden() } },
+    },
+    '/events/{eventId}/certificates': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: { tags: ['Certificates'], summary: 'List issued certificates', security: [bearerAuth], parameters: [...pagination, { name: 'status', in: 'query', schema: { type: 'string', enum: ['ACTIVE', 'REVOKED'] } }], responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.forbidden(), ...responses.notFound() } },
+    },
+    '/events/{eventId}/certificates/eligible': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: {
+        tags: ['Certificates'], summary: 'List eligible participants', security: [bearerAuth],
+        description: 'Confirmed registrations meeting the event certificate rules, with an alreadyIssued flag. Returns an empty page when certificates are disabled.',
+        parameters: [...pagination],
+        responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.forbidden(), ...responses.notFound() },
+      },
+    },
+    '/events/{eventId}/certificates/bulk': {
+      parameters: [idParam('eventId', 'Event id')],
+      post: {
+        tags: ['Certificates'], summary: 'Bulk-issue certificates', security: [bearerAuth],
+        description: 'Issues certificates for every eligible participant without an ACTIVE certificate. Idempotent: already-issued participants are skipped. Requires certificate:issue.',
+        responses: { ...responses.created({ type: 'object' }), ...responses.forbidden(), ...responses.notFound(), ...responses.conflict() },
+      },
+    },
+    '/registrations/{id}/certificate': {
+      parameters: [idParam()],
+      get: { tags: ['Certificates'], summary: 'Get a registration\'s certificate', security: [bearerAuth], description: 'Owner or staff in scope. Another participant\'s record returns 404.', responses: { ...responses.ok({ type: 'object' }), ...responses.notFound() } },
+      post: { tags: ['Certificates'], summary: 'Issue a certificate', security: [bearerAuth], description: 'Requires certificate:issue. Subject to event eligibility rules. One ACTIVE certificate per registration.', responses: { ...responses.created({ type: 'object' }), ...responses.conflict(), ...responses.forbidden(), ...responses.notFound(), ...responses.unprocessable() } },
+    },
+    '/certificates/verify/{code}': {
+      parameters: [{ name: 'code', in: 'path', required: true, schema: { type: 'string' }, description: 'Opaque verification code' }],
+      get: { tags: ['Certificates'], summary: 'Public certificate verification', security: [], description: 'Minimal disclosure: validity, recipient, event, date. No PII beyond the recipient name.', responses: { ...responses.ok({ type: 'object' }), ...responses.notFound() } },
+    },
+    '/certificates/{id}/download': {
+      parameters: [idParam()],
+      get: { tags: ['Certificates'], summary: 'Download certificate PDF', security: [bearerAuth], responses: { 200: { description: 'PDF file', content: { 'application/pdf': { schema: { type: 'string', format: 'binary' } } } }, ...responses.notFound() } },
+    },
+    '/certificates/{id}/revoke': {
+      parameters: [idParam()],
+      post: { tags: ['Certificates'], summary: 'Revoke a certificate', security: [bearerAuth], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string' } } } } } }, responses: { ...responses.ok({ type: 'object' }), ...responses.badRequest(), ...responses.conflict(), ...responses.forbidden(), ...responses.notFound() } },
+    },
+    '/certificates/{id}/reissue': {
+      parameters: [idParam()],
+      post: { tags: ['Certificates'], summary: 'Reissue a certificate', security: [bearerAuth], description: 'Revokes the active certificate and issues a replacement, preserving the chain.', responses: { ...responses.created({ type: 'object' }), ...responses.conflict(), ...responses.forbidden(), ...responses.notFound() } },
+    },
+
+    // -------------------------------------------------------------- Venues
+    '/venues': {
+      get: {
+        tags: ['Venues'], summary: 'List venues', security: [bearerAuth],
+        description:
+          'The bookable room catalogue. Readable by any authenticated user (both clients need the venue picker). Each row carries a derived `booked` flag and the nearest `nextBooking`.',
+        parameters: [...pagination,
+          { name: 'q', in: 'query', schema: { type: 'string' } },
+          { name: 'departmentId', in: 'query', schema: { type: 'string', format: 'uuid' }, description: 'Includes that department\'s rooms and all university-wide rooms' },
+          { name: 'status', in: 'query', schema: { type: 'string', enum: ['ACTIVE', 'INACTIVE'] } },
+          { name: 'availableFrom', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'availableTo', in: 'query', schema: { type: 'string', format: 'date-time' }, description: 'With availableFrom, excludes rooms with an approved booking overlapping the window' }],
+        responses: { ...responses.ok({ $ref: '#/components/schemas/Venue' }, { array: true }), ...responses.unauthorized() },
+      },
+      post: {
+        tags: ['Venues'], summary: 'Create a venue (Super Admin)', security: [bearerAuth],
+        description: 'Adds a room manually to the catalogue so it appears in event creation.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, location: { type: 'string' }, capacity: { type: 'integer' }, description: { type: 'string' }, departmentId: { type: 'string', format: 'uuid', nullable: true }, status: { type: 'string', enum: ['ACTIVE', 'INACTIVE'] } } } } } },
+        responses: { ...responses.created({ $ref: '#/components/schemas/Venue' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.conflict() },
+      },
+    },
+    '/venues/availability': {
+      get: {
+        tags: ['Venues'], summary: 'Check a venue\'s availability', security: [bearerAuth],
+        description: 'Returns whether the room is free for [from, to) and, if not, the conflicting approved booking.',
+        parameters: [
+          { name: 'venueId', in: 'query', required: true, schema: { type: 'string', format: 'uuid' } },
+          { name: 'from', in: 'query', required: true, schema: { type: 'string', format: 'date-time' } },
+          { name: 'to', in: 'query', required: true, schema: { type: 'string', format: 'date-time' } },
+        ],
+        responses: { ...responses.ok({ type: 'object' }), ...responses.badRequest(), ...responses.notFound() },
+      },
+    },
+    '/venues/{id}': {
+      parameters: [idParam()],
+      get: { tags: ['Venues'], summary: 'Venue detail', security: [bearerAuth], responses: { ...responses.ok({ $ref: '#/components/schemas/Venue' }), ...responses.notFound() } },
+      patch: {
+        tags: ['Venues'], summary: 'Update a venue (Super Admin)', security: [bearerAuth],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object' } } } },
+        responses: { ...responses.ok({ $ref: '#/components/schemas/Venue' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.notFound(), ...responses.conflict() },
+      },
+      delete: {
+        tags: ['Venues'], summary: 'Deactivate a venue (Super Admin)', security: [bearerAuth],
+        description: 'Soft-deactivates the room. Blocked (409) while it has upcoming approved bookings.',
+        responses: { ...responses.ok({ $ref: '#/components/schemas/Venue' }), ...responses.forbidden(), ...responses.notFound(), ...responses.conflict() },
+      },
+    },
+    '/venues/{id}/schedule': {
+      parameters: [idParam()],
+      get: {
+        tags: ['Venues'], summary: 'Venue booking schedule', security: [bearerAuth],
+        description: 'The venue plus its upcoming APPROVED bookings, for a calendar/"booked" view.',
+        responses: { ...responses.ok({ type: 'object' }), ...responses.notFound() },
+      },
+    },
+    '/events/{eventId}/allocations': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: {
+        tags: ['Venues'], summary: 'List an event\'s venue requests', security: [bearerAuth],
+        responses: { ...responses.ok({ $ref: '#/components/schemas/VenueAllocation' }, { array: true }), ...responses.notFound() },
+      },
+      post: {
+        tags: ['Venues'], summary: 'Request a venue for an event (Head of Department)', security: [bearerAuth],
+        description:
+          'Only a department administrator (Head of Department, `venue:request` on the event\'s department) may request. Creates a PENDING request that a Super Admin reviews. Overlapping approved bookings are rejected (409).',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['venueId'], properties: { venueId: { type: 'string', format: 'uuid' }, startAt: { type: 'string', format: 'date-time' }, endAt: { type: 'string', format: 'date-time' }, purpose: { type: 'string' } } } } } },
+        responses: { ...responses.created({ $ref: '#/components/schemas/VenueAllocation' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.notFound(), ...responses.conflict() },
+      },
+    },
+    '/venue-allocations': {
+      get: {
+        tags: ['Venues'], summary: 'List venue requests', security: [bearerAuth],
+        description: 'Super Admin sees all; a department admin sees only their department\'s requests.',
+        parameters: [...pagination,
+          { name: 'status', in: 'query', schema: { type: 'string', enum: ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'] } },
+          { name: 'venueId', in: 'query', schema: { type: 'string', format: 'uuid' } },
+          { name: 'eventId', in: 'query', schema: { type: 'string', format: 'uuid' } },
+          { name: 'departmentId', in: 'query', schema: { type: 'string', format: 'uuid' } }],
+        responses: { ...responses.ok({ $ref: '#/components/schemas/VenueAllocation' }, { array: true }), ...responses.forbidden() },
+      },
+    },
+    '/venue-allocations/{allocationId}/approve': {
+      parameters: [idParam('allocationId', 'Allocation id')],
+      post: {
+        tags: ['Venues'], summary: 'Approve a venue request (Super Admin)', security: [bearerAuth],
+        description: 'Approving makes the room "booked" and sets it as the event\'s venue. Conflicts return 409.',
+        requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { note: { type: 'string' } } } } } },
+        responses: { ...responses.ok({ $ref: '#/components/schemas/VenueAllocation' }), ...responses.forbidden(), ...responses.notFound(), ...responses.conflict() },
+      },
+    },
+    '/venue-allocations/{allocationId}/reject': {
+      parameters: [idParam('allocationId', 'Allocation id')],
+      post: {
+        tags: ['Venues'], summary: 'Reject a venue request (Super Admin)', security: [bearerAuth],
+        description: 'Rejecting requires a note explaining the decision.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['note'], properties: { note: { type: 'string', minLength: 3 } } } } } },
+        responses: { ...responses.ok({ $ref: '#/components/schemas/VenueAllocation' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.notFound(), ...responses.conflict() },
+      },
+    },
+    '/venue-allocations/{allocationId}/cancel': {
+      parameters: [idParam('allocationId', 'Allocation id')],
+      post: {
+        tags: ['Venues'], summary: 'Cancel a venue request', security: [bearerAuth],
+        description: 'The requesting department\'s Head of Department or a Super Admin may cancel. Cancelling an approved booking frees the room.',
+        requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { reason: { type: 'string' } } } } } },
+        responses: { ...responses.ok({ $ref: '#/components/schemas/VenueAllocation' }), ...responses.forbidden(), ...responses.notFound(), ...responses.conflict() },
+      },
+    },
+
     // -------------------------------------------------------------- Reports
+    '/reports/departments/{departmentId}/summary': {
+      parameters: [idParam('departmentId', 'Department id')],
+      get: { tags: ['Reports'], summary: 'Department roll-up', security: [bearerAuth], description: 'Requires report:read_dept in scope; out-of-scope departments return 404.', responses: { ...responses.ok({ type: 'object' }), ...responses.forbidden(), ...responses.notFound() } },
+    },
+    '/reports/institution/summary': {
+      get: { tags: ['Reports'], summary: 'Institution-wide roll-up', security: [bearerAuth], description: 'Requires report:read_any (Super Admin by default).', responses: { ...responses.ok({ type: 'object' }), ...responses.forbidden() } },
+    },
+
+    // ------------------------------------------------------------ Dashboard
+    '/dashboard': {
+      get: { tags: ['Dashboard'], summary: 'Role-aware dashboard overview', security: [bearerAuth], description: 'Institution (Super Admin), department (Dept Admin) or assigned-event scope. Never widens visibility.', responses: { ...responses.ok({ type: 'object' }), ...responses.unauthorized() } },
+    },
+    '/dashboard/departments/{departmentId}': {
+      parameters: [idParam('departmentId', 'Department id')],
+      get: { tags: ['Dashboard'], summary: 'Department dashboard', security: [bearerAuth], responses: { ...responses.ok({ type: 'object' }), ...responses.forbidden(), ...responses.notFound() } },
+    },
+    '/dashboard/institution': {
+      get: { tags: ['Dashboard'], summary: 'Institution dashboard', security: [bearerAuth], description: 'Requires report:read_any.', responses: { ...responses.ok({ type: 'object' }), ...responses.forbidden() } },
+    },
     '/events/{eventId}/reports/summary': {
       parameters: [idParam('eventId', 'Event id')],
       get: { tags: ['Reports'], summary: 'Registration counts by status', security: [bearerAuth], responses: { ...responses.ok({ type: 'object' }), ...responses.notFound() } },

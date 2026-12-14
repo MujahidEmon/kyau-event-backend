@@ -17,12 +17,17 @@ import { createCategorySchema, APPROVED_SLUGS } from '../src/modules/event-categ
 
 describe('event transition table (STATE-TRANSITIONS §1.3)', () => {
   const legal = [
-    ['submit', 'DRAFT', 'SUBMITTED'],
-    ['submit', 'REJECTED', 'SUBMITTED'],
+    ['submit', 'DRAFT', 'PENDING_HOD_APPROVAL'],
+    ['submit', 'REJECTED', 'PENDING_HOD_APPROVAL'],
+    ['hod_approve', 'PENDING_HOD_APPROVAL', 'PENDING_SUPER_ADMIN_APPROVAL'],
+    ['hod_reject', 'PENDING_HOD_APPROVAL', 'REJECTED'],
+    ['approve', 'PENDING_SUPER_ADMIN_APPROVAL', 'APPROVED'],
+    // Legacy single-stage rows remain approvable.
     ['approve', 'SUBMITTED', 'APPROVED'],
     ['reject', 'SUBMITTED', 'REJECTED'],
     ['publish', 'APPROVED', 'PUBLISHED'],
     ['cancel', 'DRAFT', 'CANCELLED'],
+    ['cancel', 'PENDING_HOD_APPROVAL', 'CANCELLED'],
     ['cancel', 'SUBMITTED', 'CANCELLED'],
     ['cancel', 'PUBLISHED', 'CANCELLED'],
     ['complete', 'PUBLISHED', 'COMPLETED'],
@@ -44,6 +49,10 @@ describe('event transition table (STATE-TRANSITIONS §1.3)', () => {
     ['publish', 'PUBLISHED'],
     ['submit', 'PUBLISHED'],
     ['approve', 'DRAFT'],
+    // Super-Admin final approval cannot skip the HOD stage.
+    ['approve', 'PENDING_HOD_APPROVAL'],
+    ['hod_approve', 'SUBMITTED'],
+    ['hod_approve', 'PENDING_SUPER_ADMIN_APPROVAL'],
     ['complete', 'APPROVED'],
     ['archive', 'PUBLISHED'],
     ['cancel', 'COMPLETED'],
@@ -63,9 +72,18 @@ describe('event transition table (STATE-TRANSITIONS §1.3)', () => {
     }
   });
 
-  it('exposes exactly the eight persisted statuses', () => {
+  it('exposes the persisted statuses including the two-stage approval states', () => {
     expect(EVENT_STATUSES).toEqual([
-      'DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'PUBLISHED', 'CANCELLED', 'COMPLETED', 'ARCHIVED',
+      'DRAFT',
+      'SUBMITTED',
+      'PENDING_HOD_APPROVAL',
+      'PENDING_SUPER_ADMIN_APPROVAL',
+      'APPROVED',
+      'REJECTED',
+      'PUBLISHED',
+      'CANCELLED',
+      'COMPLETED',
+      'ARCHIVED',
     ]);
   });
 });

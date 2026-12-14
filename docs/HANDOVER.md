@@ -26,8 +26,9 @@ The spec and the router are kept in sync **mechanically**, not by discipline.
 - It also asserts public endpoints carry no `security` requirement and
   authenticated ones carry `bearerAuth`.
 
-Current coverage: **88 operations**. If you add a route and forget the spec, the
-suite fails — that is the point.
+Current coverage: **165 operations** (counted from `openapi.json`; the spec is
+authoritative). If you add a route and forget the spec, the suite fails — that is
+the point.
 
 ```bash
 npx vitest run tests/openapi.test.js
@@ -312,10 +313,11 @@ Authorization is **role × department × event assignment**, deny by default.
 
 ### 4.4 Known deviations from the role matrix
 
-These are **intentional, pending product decisions** (see `DECISIONS.md`):
+These are **intentional product decisions** (see `DECISIONS.md`):
 
-- **D-5**: no role except Super Admin can approve/reject an event. Department
-  Admin is the proposed approver but has not been granted it.
+- **D-5 (resolved 2026-12-14)**: two-stage approval. HOD (`DEPT_ADMIN`) holds
+  `event:hod_approve` / `event:hod_reject`; final `event:approve` /
+  `event:reject` remain Super-Admin-only. No actor may approve their own event.
 - **D-22**: organizers cannot publish their own events.
 - **D-10**: only Super Admin records refunds.
 - **D-F**: a Department Admin is **not** a payment verifier for their department;
@@ -338,7 +340,7 @@ These are **intentional, pending product decisions** (see `DECISIONS.md`):
 | 422 | business rule rejected it (window closed, amount mismatch…) |
 | 429 | rate limited |
 | 500 | unexpected — never leaks a stack trace |
-| 501 | feature not enabled (waiting list, password reset) |
+| 501 | feature not enabled (email password reset; self-registration when disabled) |
 
 ### 5.2 Validation
 
@@ -360,7 +362,12 @@ Stable `code` values clients can branch on: `validation_error`, `unauthenticated
 `payment_method_unavailable`, `not_paid_event`, `ticket_invalid`,
 `ticket_revoked`, `ticket_already_used`, `wrong_event`,
 `registration_not_confirmed`, `checkin_window_closed`, `rate_limited`,
-`refresh_token_reused`, `feature_unavailable`.
+`refresh_token_reused`, `feature_unavailable`, `self_approval_forbidden`,
+`faculty_registration_disabled`, `permission_escalation`, `role_in_use`,
+`role_exists`, `user_inactive`, `assignment_exists`, `invalid_assignment_type`,
+`invalid_assignment_role`, `certificate_disabled`, `attendance_required`,
+`event_locked_after_registrations`, `venue_not_approved`, `event_incomplete`,
+`event_window_invalid`, `cancellation_window_closed`, `invalid_form`.
 
 ---
 
@@ -444,7 +451,12 @@ says so via `X-Export-Truncated`.
 | Users | profile, scoped listing, activate/deactivate, role assign/revoke, provisioning with one-time password |
 | Departments | CRUD, status, deactivation guard |
 | Event categories | list, create (approved six only), toggle |
-| Events | CRUD, full lifecycle, approval, publication, registration window, discovery, history |
+| Events | CRUD, full lifecycle, publication, registration window, discovery, history |
+| Event approval | **Two-stage**: FACULTY → HOD (`hod-approve`/`hod-reject`) → Super Admin final (`approve`/`reject`); HOD-created skips the HOD stage; Super-Admin-created auto-approves; no self-approval; critical post-approval edits re-open approval |
+| Event team | Per-event roles (EVENT_ORGANIZER, ATTENDANCE_SCANNER, REGISTRATION_MANAGER, FOOD_MANAGER, FINANCE_MANAGER, CERTIFICATE_MANAGER, VOLUNTEER_COORDINATOR, EVENT_STAFF), custom per-event roles, permission overrides, escalation guard, assignment history, assignable-user search |
+| Event flags | `facultyRegistrationEnabled`, `studentsMustRegister`, `attendanceMandatory`; faculty registration is blocked when disabled |
+| Sessions & speakers | Event session CRUD (ordered, window-checked), speakers linked per event/session |
+| Venues & allocation | Manual venue catalogue (Super Admin); Head-of-Department request → Super-Admin approval; overlap-proof bookings via a PostgreSQL exclusion constraint; rooms render as `booked` in both clients; publish blocked until the room is approved |
 | Registrations | self-registration, custom forms, eligibility, capacity (transactional), duplicates, review, cancel, history |
 | Payments | per-event config, method accounts, submission with proof, duplicate-reference enforcement (global unique index) |
 | Payment review | verify / reject / request resubmission / notes, assigned-verifier only, confirmation cascade, refund records |
@@ -452,8 +464,15 @@ says so via `X-Export-Truncated`.
 | Attendance | QR check-in (atomic), manual fallback, corrections, event-scoped staff |
 | Committees | committees, members, leads, tasks, least-privilege field control |
 | Tours | destination, itinerary, consent flag, single supervisor, groups/vehicles — reusing event registration/payment |
-| Notifications | in-app only; emitted after commit, never blocking correctness |
-| Reports | registration/payment/attendance/committee summaries, participant list, CSV export |
+| Notifications | in-app notifications + approval/submission/decision/certificate types; emitted after commit, never blocking correctness |
+| Email delivery | Resend outbox (`email_outbox`) with retry/backoff, delivery status, dedupe, ticket QR and certificate-issued emails; `SKIPPED` + logged when no API key |
+| Reports | event registration/payment/attendance/committee summaries, participant list, CSV export; **department and institution roll-ups** |
+| Dashboard | Role-aware overview (institution / department / assigned-event scope) |
+| Feedback | Per-event form, one submission per confirmed registration, aggregate summary |
+| Certificates | Event config, eligibility roster, single + bulk issue, revoke/reissue, branded PDF (logo + QR) download, public verification |
+| Waiting list | `events.allowWaitlist`; WAITLISTED holds no capacity; capacity-correct approve/reject |
+| Password reset | Admin-issued single-use token (`POST /users/{id}/password-reset`) + `POST /auth/password/reset` |
+| Self-registration | Opt-in (`ALLOW_SELF_REGISTRATION`); creates PENDING students requiring activation |
 | Media | private upload, private access |
 | Docs | OpenAPI 3.0.3, Swagger UI, drift-guarded by test |
 
@@ -462,32 +481,27 @@ says so via `X-Export-Truncated`.
 | Area | Limitation |
 |---|---|
 | Tours | **Single** supervisor only (schema has one pair of columns). Multiple supervisors is post-MVP. No per-participant group membership or **seat allocation** (§11.2). |
-| Notifications | In-app only. **No push/FCM.** No admin cross-user read endpoint. |
-| Reports | Event-scoped only. No institution-wide or department roll-up endpoint. |
+| Notifications | **No push/FCM.** No admin cross-user read endpoint. Email requires a verified Resend domain. |
+| Feedback | Anonymous submissions are not offered (product approval pending); text answers are counted, not exposed verbatim in the summary. |
+| Certificates | Eligibility uses event-wide binary attendance; no per-session attendance. PDFs are generated on demand (not stored). |
 | Committee tasks | No attachments, no task history, no notifications on assignment. |
 | Refresh tokens | No absolute session lifetime cap or device list. |
-| Events | Approval requires Super Admin (D-5 unresolved). |
+| Email | No SMTP fallback; only Resend. Without a key, transactional email is skipped (not queued for later sending). |
 | Rate limiting | Per-process unless `REDIS_URL` is set. |
 
 ### 8.3 Not implemented
 
 | Area | Status |
 |---|---|
-| Password reset | Returns `501`. No email/SMS provider confirmed (D-3). |
-| Public self-registration | Absent by design; account provisioning policy unresolved (D-1). |
-| Waiting list | Returns `501` (D-B). `WAITLISTED` exists in the enum but nothing creates it. |
-| Certificates | Not modelled. |
-| Feedback | Not modelled. |
+| Email-based password reset | `POST /auth/password/forgot` returns `501` (D-3: no provider). Use the admin-issued reset flow instead. |
 | Session-level attendance | Not modelled (D-12: event-wide only). |
-| Push notifications | Not implemented. |
-| Institution-wide / department reports | Not implemented. |
-| Public verification pages | Not implemented. |
+| Push notifications | In-app only; no FCM. |
 
 ### 8.4 Operational gaps
 
 | Gap | Impact |
 |---|---|
-| No CI pipeline | Nothing blocks a broken commit |
+| CI | `.github/workflows/ci.yml` runs migrate/seed/lint/test/audit on push and PR. |
 | No automated dependency scanning in CI | Manual `npm audit` only |
 | No tracing/metrics | Only structured logs + request ids |
 | No load testing | Unknown throughput ceiling |
@@ -502,7 +516,7 @@ says so via `X-Export-Truncated`.
 npm install
 cp .env.example .env          # fill in real values
 npx prisma migrate deploy
-npm run prisma:seed           # 7 roles + 6 categories, idempotent
+npm run prisma:seed           # 9 roles + 10 departments + 6 categories + 4 venues, idempotent
 npm run dev                   # http://localhost:4000
 npm test                      # needs TEST_DATABASE_URL or DATABASE_URL
 ```

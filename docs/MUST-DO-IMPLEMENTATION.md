@@ -15,7 +15,7 @@ project.
 
 | What | Where |
 |---|---|
-| Spec (source of truth) | `src/docs/openapi.js` — OpenAPI 3.0.3, 88 operations |
+| Spec (source of truth) | `src/docs/openapi.js` — OpenAPI 3.0.3, 118 operations |
 | Runtime document | `GET /api/v1/openapi.json` |
 | Interactive UI | `GET /api/v1/docs` (disabled in production unless `ENABLE_API_DOCS=true`) |
 | Route inventory | `src/routes/registry.js` — populated as routers are mounted |
@@ -74,7 +74,7 @@ department/event scoping are the three places worth their time.
 
 - Full suite: **539 passed / 539**, 39 files (was 526).
 - `npx eslint .` — clean.
-- `/api/v1/openapi.json` → 200 with 88 paths; `/api/v1/docs` → 200.
+- `/api/v1/openapi.json` → 200 with 118 operations; `/api/v1/docs` → 200.
 
 ## Still open (unchanged, deliberately)
 

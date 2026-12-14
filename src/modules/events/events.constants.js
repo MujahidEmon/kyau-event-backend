@@ -6,7 +6,10 @@
  */
 export const EVENT_STATUSES = Object.freeze([
   'DRAFT',
+  // Legacy single-stage submission status (kept for existing rows/clients).
   'SUBMITTED',
+  'PENDING_HOD_APPROVAL',
+  'PENDING_SUPER_ADMIN_APPROVAL',
   'APPROVED',
   'REJECTED',
   'PUBLISHED',
@@ -15,19 +18,52 @@ export const EVENT_STATUSES = Object.freeze([
   'ARCHIVED',
 ]);
 
-/** action → { from: string[], to: string } */
+/**
+ * action → { from: string[], to: string }
+ *
+ * `submit` has no single fixed target: the service routes it by the creator's
+ * authority (Super Admin → APPROVED, HOD → PENDING_SUPER_ADMIN_APPROVAL,
+ * faculty → PENDING_HOD_APPROVAL). The value below is only the fallback.
+ */
 export const EVENT_TRANSITIONS = Object.freeze({
-  submit: { from: ['DRAFT', 'REJECTED'], to: 'SUBMITTED' },
-  approve: { from: ['SUBMITTED'], to: 'APPROVED' },
-  reject: { from: ['SUBMITTED'], to: 'REJECTED' },
+  submit: { from: ['DRAFT', 'REJECTED'], to: 'PENDING_HOD_APPROVAL' },
+  hod_approve: { from: ['PENDING_HOD_APPROVAL'], to: 'PENDING_SUPER_ADMIN_APPROVAL' },
+  hod_reject: { from: ['PENDING_HOD_APPROVAL'], to: 'REJECTED' },
+  approve: { from: ['PENDING_SUPER_ADMIN_APPROVAL', 'SUBMITTED'], to: 'APPROVED' },
+  reject: { from: ['PENDING_SUPER_ADMIN_APPROVAL', 'SUBMITTED'], to: 'REJECTED' },
   publish: { from: ['APPROVED'], to: 'PUBLISHED' },
-  cancel: { from: ['DRAFT', 'SUBMITTED', 'PUBLISHED'], to: 'CANCELLED' },
+  cancel: { from: ['DRAFT', 'SUBMITTED', 'PENDING_HOD_APPROVAL', 'PENDING_SUPER_ADMIN_APPROVAL', 'APPROVED', 'PUBLISHED'], to: 'CANCELLED' },
   complete: { from: ['PUBLISHED'], to: 'COMPLETED' },
   archive: { from: ['COMPLETED', 'CANCELLED'], to: 'ARCHIVED' },
 });
 
 /** Statuses in which the event's content may still be edited. */
-export const EDITABLE_STATUSES = Object.freeze(['DRAFT', 'REJECTED', 'APPROVED', 'PUBLISHED']);
+export const EDITABLE_STATUSES = Object.freeze([
+  'DRAFT',
+  'REJECTED',
+  'PENDING_HOD_APPROVAL',
+  'PENDING_SUPER_ADMIN_APPROVAL',
+  'APPROVED',
+  'PUBLISHED',
+]);
+
+/** Approval actions where the actor must not be the event creator. */
+export const APPROVAL_ACTIONS = Object.freeze(['hod_approve', 'hod_reject', 'approve', 'reject']);
+
+/** Fields whose post-approval change re-opens approval. */
+export const CRITICAL_EVENT_FIELDS = Object.freeze([
+  'title',
+  'categoryId',
+  'venue',
+  'venueId',
+  'startAt',
+  'endAt',
+  'registrationOpenAt',
+  'registrationCloseAt',
+  'capacity',
+  'audience',
+  'visibility',
+]);
 
 /** Statuses after which no further mutation is allowed (read-only). */
 export const TERMINAL_STATUSES = Object.freeze(['ARCHIVED']);

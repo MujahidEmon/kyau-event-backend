@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="KYAU Events logo">
+  <defs>
+    <linearGradient id="kyauGreen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#12A052"/>
+      <stop offset="1" stop-color="#0B6C34"/>
+    </linearGradient>
+  </defs>
+  <rect width="32" height="32" rx="8" fill="url(#kyauGreen)"/>
+  <path d="M10 8.5V23.5" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M10 16L19 8.5" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M10 16L19 23.5" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M23.5 5.2C23.7 7.4 24.7 8.4 26.9 8.6c-2.2.2-3.2 1.2-3.4 3.4-.2-2.2-1.2-3.2-3.4-3.4 2.2-.2 3.2-1.2 3.4-3.4Z" fill="#F3742C"/>
+</svg>

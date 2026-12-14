@@ -1,7 +1,7 @@
 # Decision Log
 
 **Document role:** Central record of technical and product decisions. **`PROJECT_CONTEXT.md` is the top-level source of truth.**
-**Status:** Documentation phase. No code implemented.
+**Status:** Implemented. Decisions still marked OPEN remain unresolved; see `docs/HANDOVER.md` §4.4 for how each affects behaviour today.
 
 This log distinguishes three kinds of entry:
 
@@ -61,8 +61,8 @@ Carried from `PROJECT_CONTEXT.md` §16 plus items this planning surfaced. "Gates
 | D-1 | Account provisioning: student self-register vs admin-created/imported accounts? | Prompt 09 (auth) |
 | D-2 | Authoritative student identity: student ID, institutional email, or both? | users/auth schema |
 | D-3 | Email/SMS provider available? | password reset; notifications |
-| D-4 | Official department names/identifiers to seed. | departments seed (Prompt 07) |
-| D-5 | Which role approves events; mandatory for every department? | event lifecycle (Prompt 12) |
+| ~~D-4~~ | **Resolved 2026-12-14** — ten academic departments seeded with stable codes; see §3.5. | — |
+| ~~D-5~~ | **Resolved 2026-12-14** — two-stage HOD → Super Admin approval; see §3.5. | — |
 | D-6 | Registrations auto-confirmed or organizer-reviewed? | registration initial status (Prompt 13) |
 | D-7 | Which event types support group registration? | registrations scope |
 | D-8 | Payment methods + receiver numbers configured per event? | payments config (Prompt 14) |
@@ -126,11 +126,24 @@ Decisions closed while building, with the rationale kept here so it is not lost.
 | D-31 | `UNDO` resets the ticket's `used_at`/`used_by` | Lets a mis-scan be corrected without reissuing the ticket. | `attendance.service.js` |
 | D-26 | Manual check-in requires a SCANNER or ORGANIZER assignment; volunteer/committee membership alone is insufficient | Least privilege for a destructive action. | `attendance.constants.js` |
 | — | `POST /auth/login` now includes `department` in its user payload | It previously returned `department: null` while `GET /auth/me` returned the real one; clients caching the login response disagreed with a later call. | `auth.service.js`, `tests/identity-shape.test.js` |
+| D-1 | Accounts remain **admin-created by default**. Public self-registration is opt-in via `ALLOW_SELF_REGISTRATION=true` and creates `PENDING` students that an administrator must activate (never immediate access). | Preserves university control over provisioning without blocking a public signup path. | `auth.service.js`, `users.routes.js`, `.env.example` |
+| D-B | `WAITLISTED` does **not** consume a capacity slot. `events.allowWaitlist` lets registration at capacity create a waitlisted entry; staff may waitlist a pending entry (releasing its slot) and approve a waitlisted entry (claiming a slot). | Keeps `registered_count` equal to the number of slot-holding rows and avoids overbooking. | `registrations.service.js`, `events.validation.js` |
+| D-3 (partial) | Password reset is **admin-issued**: `POST /users/{id}/password-reset` returns a single-use token (1 hour) for out-of-band delivery; `POST /auth/password/reset` completes it. Email-based forgot remains 501. | Unblocks reset without an email/SMS provider. | `auth.service.js`, `users.service.js` |
+| D-13 | Certificate eligibility is **event-configurable** (`min_attendance_percentage`) rather than a global policy. With event-wide attendance, attended = 100% / not attended = 0%. | Avoids a global certificate policy while still enforcing eligibility. | `certificates.service.js` |
+| **D-5 (superseded)** | **Two-stage event approval.** A FACULTY/ORGANIZER-created event submits to `PENDING_HOD_APPROVAL`; the department HOD reviews it (`hod-approve`/`hod-reject`), then it moves to `PENDING_SUPER_ADMIN_APPROVAL` for final Super-Admin approval. An HOD-created event goes straight to `PENDING_SUPER_ADMIN_APPROVAL`. A Super-Admin-created event is auto-approved on submit. `SUBMITTED` remains accepted for legacy rows. | Product-owner approved 2026-12-14. Replaces the deny-by-default single-stage behaviour recorded against D-5. | `events.constants.js`, `events.service.js` |
+| **D-21 (applied)** | No actor may approve or reject their own event, **including a Super Admin**. Returns `403 self_approval_forbidden`. | Removes the creator-as-approver conflict of interest. | `events.service.js` |
+| **D-24 (applied)** | `event:assign_staff` governs team management. A non-Super-Admin may only grant permission keys they themselves hold at the event/department scope (`403 permission_escalation`). | Prevents delegation from becoming privilege escalation. | `assignments.service.js` |
+| **D-3 (email)** | Email uses **Resend** behind a durable `email_outbox` with retry/backoff, delivery status and a unique `dedupeKey`. With no `RESEND_API_KEY`, rows are `SKIPPED` and logged; email never blocks a workflow. Ticket QR token is cleared from the payload after delivery. | Enables real delivery without a hard dependency or duplicate sends. | `src/modules/email/*` |
+| — | **Role vocabulary is additive.** Seed `FACULTY` (faculty/organizer) and `FACULTY_STAFF`; keep `ORGANIZER` as a legacy alias of `FACULTY`; `HOD` is the existing department-scoped `DEPT_ADMIN`. | Aligns with the prompt without a destructive rename or breaking existing grants/tests. | `permissions.constants.js`, `prisma/seed.js` |
+| — | **Certificates render with `@react-pdf/renderer`** and a `qrcode` verification QR, a configurable KYAU logo and signature placeholders. PDFs are generated on demand; no public storage URL exists. | Meets the branded-certificate requirement while keeping private files private. | `certificate-pdf.js` |
+| **D-4** | **Ten academic departments seeded** with stable codes: `ENG`, `CSE`, `BBA`, `PHR`, `BBT`, `MIC`, `EEE`, `LAW`, `MTE`, `ICT`. | Product owner supplied the official list on 2026-12-14. Idempotent `upsert` by code. | `prisma/seed.js` |
 
-**Still open and blocking nothing:** D-1 (provisioning), D-2 (identity field),
-D-3 (email/SMS), D-4 (department list), D-5 (approver), D-7, D-8, D-9, D-10
-(refunds), D-11, D-12, D-13, D-14, D-15, D-B (waitlist), D-C, D-D, D-E, D-F,
-D-17, D-27, D-29, D-30, D-32 (file caps are enforced in code but not ratified).
+**Still open and blocking nothing:** D-2 (identity field),
+D-7, D-8, D-9, D-10 (refunds), D-11, D-12 (session attendance), D-14, D-15, D-C,
+D-D, D-E, D-F, D-17, D-27, D-29, D-30, D-32 (file caps are enforced in code but
+not ratified). Push notifications and session-level attendance still require
+product/external-provider input. D-3 is now partially resolved for transactional
+email (Resend); email-based password reset remains unavailable.
 
 ## 4. Decision Format (for future entries)
 
@@ -153,11 +166,11 @@ Answer these first — they gate the critical path:
 
 1. **D-1** Account provisioning.
 2. **D-2** Authoritative student identity.
-3. **D-4** Official department list.
-4. **D-5** Event approval authority.
-5. **D-6** Registration confirmation policy.
-6. **D-9** Payment verifier assignment (and **D-F** dept-admin-as-verifier).
-7. **D-A** Payment-reference dedup scope.
-8. **D-I** Postgres + Cloudinary credentials.
+3. **D-6** Registration confirmation policy.
+4. **D-9** Payment verifier assignment (and **D-F** dept-admin-as-verifier).
+5. **D-I** Postgres + Cloudinary credentials.
+
+Resolved: **D-4** (departments seeded), **D-5** (two-stage approval), **D-A**
+(global payment-reference dedup).
 
 Can proceed with proposed defaults if deferred: **D-7** (individual-only), **D-11** (students-only), **D-12** (event-wide), **D-10** (record-only), **P-6/P-7** (bcryptjs/Vitest).

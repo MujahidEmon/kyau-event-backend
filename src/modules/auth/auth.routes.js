@@ -7,6 +7,8 @@ import {
   refreshSchema,
   logoutSchema,
   changePasswordSchema,
+  registerSchema,
+  resetPasswordSchema,
 } from './auth.validation.js';
 import * as controller from './auth.controller.js';
 
@@ -33,20 +35,25 @@ authRouter.post(
   controller.changePassword,
 );
 
-// AU-06 / AU-07 (password reset) are intentionally NOT implemented — blocked on
-// decision D-3 (no confirmed email/SMS provider). The contract returns 501 when
-// the feature is unavailable.
+// AU-08 — public self-registration (D-1 resolved; opt-in via
+// ALLOW_SELF_REGISTRATION). Creates a PENDING account requiring activation.
+authRouter.post('/register', sensitiveLimiter, validate({ body: registerSchema }), controller.register);
+
+// AU-06 (forgot) is intentionally NOT implemented — it requires an email/SMS
+// provider (D-3). Use the admin-issued flow instead:
+//   POST /users/{id}/password-reset  → token, delivered out of band
 authRouter.post('/password/forgot', (_req, res) =>
   res.status(501).json({
     success: false,
-    message: 'Password reset is not available: no email/SMS provider is configured',
+    message: 'Password reset by email is not available: no email/SMS provider is configured (D-3)',
     code: 'feature_unavailable',
   }),
 );
-authRouter.post('/password/reset', (_req, res) =>
-  res.status(501).json({
-    success: false,
-    message: 'Password reset is not available: no email/SMS provider is configured',
-    code: 'feature_unavailable',
-  }),
+
+// AU-07 — complete an admin-issued password reset (D-3 workaround, no email).
+authRouter.post(
+  '/password/reset',
+  sensitiveLimiter,
+  validate({ body: resetPasswordSchema }),
+  controller.resetPassword,
 );

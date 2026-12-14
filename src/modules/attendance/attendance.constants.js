@@ -11,6 +11,24 @@ export const CHECKIN_WINDOW_BEFORE_MS = 2 * 60 * 60 * 1000; // 2 hours before st
 
 export const ATTENDANCE_METHODS = Object.freeze(['QR', 'MANUAL']);
 
+/**
+ * Scanner outcomes. Success returns `result: 'VALID'`; failures keep the
+ * existing stable error codes:
+ *   ALREADY_CHECKED_IN → 409 ticket_already_used
+ *   INVALID            → 404 ticket_invalid
+ *   WRONG_EVENT        → 404 ticket_invalid (deliberately non-disclosing)
+ *   CANCELLED          → 409 registration_not_confirmed
+ *   NOT_ELIGIBLE       → 409 registration_not_confirmed
+ */
+export const CHECKIN_RESULTS = Object.freeze([
+  'VALID',
+  'ALREADY_CHECKED_IN',
+  'INVALID',
+  'CANCELLED',
+  'NOT_ELIGIBLE',
+  'WRONG_EVENT',
+]);
+
 export const CORRECTION_TYPES = Object.freeze(['UNDO', 'REINSTATE', 'EDIT']);
 
 /**
@@ -28,7 +46,8 @@ export function isWithinCheckinWindow(event, now = new Date()) {
 export const CHECKIN_EVENT_STATUSES = Object.freeze(['PUBLISHED', 'COMPLETED']);
 
 /**
- * Assignment types allowed to perform manual check-in (D-26).
- * Plain committee membership / volunteer status is NOT enough.
+ * Default assignment types that carry the `attendance:manual_checkin` key
+ * (D-26). The authoritative check is the permission key itself, so a custom
+ * role can also hold it. Committee/volunteer membership alone does not.
  */
 export const MANUAL_CHECKIN_ASSIGNMENTS = Object.freeze(['SCANNER', 'ORGANIZER']);

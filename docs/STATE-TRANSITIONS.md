@@ -22,9 +22,13 @@ Every transition below must be enforced **in the service layer** against an expl
 
 ## 1. Event Lifecycle
 
-### 1.1 Persisted statuses `[PROPOSED P-3]`
+### 1.1 Persisted statuses `[CONFIRMED — two-stage approval, 2026-12-14]`
 
-`DRAFT`, `SUBMITTED`, `APPROVED`, `REJECTED`, `PUBLISHED`, `CANCELLED`, `COMPLETED`, `ARCHIVED`.
+`DRAFT`, `PENDING_HOD_APPROVAL`, `PENDING_SUPER_ADMIN_APPROVAL`, `APPROVED`,
+`REJECTED`, `PUBLISHED`, `CANCELLED`, `COMPLETED`, `ARCHIVED`.
+
+`SUBMITTED` is retained as a **legacy** status so rows created before the
+two-stage workflow remain approvable; new submissions never use it.
 
 ### 1.2 Derived states (computed, not stored)
 
@@ -34,23 +38,32 @@ Every transition below must be enforced **in the service layer** against an expl
 | `REGISTRATION_CLOSED` | `status = PUBLISHED` and (`now < registrationOpenAt` or `now > registrationCloseAt`) |
 | `ONGOING` | `status = PUBLISHED` and `now ∈ [startAt, endAt]` |
 
-### 1.3 Transition table `[PROPOSED]`
+### 1.3 Transition table `[CONFIRMED — 2026-12-14]`
 
-| # | From | Action | To | Actor (permission) | Guard | Effects | `[OPEN]` |
+| # | From | Action | To | Actor (permission) | Guard | Effects | `[CONFIRMED]` |
 |---|---|---|---|---|---|---|---|
-| E-1 | DRAFT | submit | SUBMITTED | E-03 | required fields present; valid dates | history, notify approvers | — |
-| E-2 | SUBMITTED | approve | APPROVED | E-04 | approver authorized | `approved_by/at`, history | D-5, D-21 |
-| E-3 | SUBMITTED | reject | REJECTED | E-05 | reason provided | history | D-5 |
-| E-4 | REJECTED | submit | SUBMITTED | E-03 | edits saved | history | — |
-| E-5 | APPROVED | publish | PUBLISHED | E-06 | required public fields; dates valid | `published_at`, history, notify | D-22 |
-| E-6 | PUBLISHED | cancel | CANCELLED | E-09 | reason | invalidate tickets, notify, history | — |
-| E-7 | PUBLISHED | complete | COMPLETED | E-10 | `now >= endAt` | history | — |
-| E-8 | COMPLETED | archive | ARCHIVED | E-11 | — | read-only, history | — |
-| E-9 | CANCELLED | archive | ARCHIVED | E-11 | — | read-only, history | — |
-| E-10 | DRAFT | cancel | CANCELLED | E-09 | reason | history | — |
-| E-11 | SUBMITTED | cancel | CANCELLED | E-09 | reason | history | — |
+| E-1 | DRAFT | submit | **creator-dependent** | E-03 | valid dates/fields | history + notify approvers | Two-stage |
+| E-2 | PENDING_HOD_APPROVAL | hod_approve | PENDING_SUPER_ADMIN_APPROVAL | HOD (`event:hod_approve`) | actor ≠ creator | history, notify creator | D-21 |
+| E-3 | PENDING_HOD_APPROVAL | hod_reject | REJECTED | HOD (`event:hod_reject`) | actor ≠ creator; reason | history, notify creator | D-21 |
+| E-4 | REJECTED | submit | creator-dependent | E-03 | edits saved | history | — |
+| E-5 | PENDING_SUPER_ADMIN_APPROVAL | approve | APPROVED | Super Admin (`event:approve`) | actor ≠ creator | `approved_by/at`, history, notify | D-21 |
+| E-6 | PENDING_SUPER_ADMIN_APPROVAL | reject | REJECTED | Super Admin (`event:reject`) | actor ≠ creator; reason | history, notify | D-21 |
+| E-7 | SUBMITTED (legacy) | approve / reject | APPROVED / REJECTED | Super Admin | actor ≠ creator | history, notify | Legacy |
+| E-8 | APPROVED | publish | PUBLISHED | E-06 | required public fields; venue approved; date valid | `published_at`, history, notify | D-22 |
+| E-9 | PUBLISHED | cancel | CANCELLED | E-09 | reason | invalidate tickets, notify, history | — |
+| E-10 | PUBLISHED | complete | COMPLETED | E-10 | `now >= endAt` | history | — |
+| E-11 | COMPLETED / CANCELLED | archive | ARCHIVED | E-11 | — | read-only, history | — |
+| E-12 | DRAFT / PENDING_* / SUBMITTED | cancel | CANCELLED | E-09 | reason | history | — |
 
-**Illegal examples (→ `409`):** `DRAFT → PUBLISHED`, `REJECTED → PUBLISHED`, `PUBLISHED → DRAFT`, `ARCHIVED → anything`.
+**`submit` target by creator authority:**
+
+| Creator authority | Target |
+|---|---|
+| Super Admin | `APPROVED` (bypass) |
+| HOD (department-scoped `DEPT_ADMIN`) | `PENDING_SUPER_ADMIN_APPROVAL` |
+| Faculty / Organizer | `PENDING_HOD_APPROVAL` |
+
+**Illegal examples (→ `409`):** `DRAFT → PUBLISHED`, `PENDING_HOD_APPROVAL → APPROVED` (stage skipped), `REJECTED → PUBLISHED`, `PUBLISHED → DRAFT`, `ARCHIVED → anything`.
 
 ### 1.3.1 Implementation (Prompt 12)
 
@@ -67,11 +80,13 @@ transaction: sets `CANCELLED`, **revokes every ACTIVE/USED ticket** for the even
 ticket count in the audit row. Participants are notified **after commit**
 (fire-and-forget). Before this fix a cancelled event still accepted QR check-in.
 
-**Approval policy blocker (D-5).** No role is granted `event:approve` or
-`event:reject` because the approver role is undecided. The endpoints exist but,
-outside Super Admin, are **denied (403)**. Only Super Admin can approve/reject
-today. Resolve D-5 to grant the approver role (Department Admin is the proposed
-default).
+**Two-stage approval (D-5 superseded 2026-12-14).** HOD (`DEPT_ADMIN`) holds
+`event:hod_approve` / `event:hod_reject` at department scope; final
+`event:approve` / `event:reject` remain Super-Admin-only. Self-approval is
+rejected with `403 self_approval_forbidden` for every authority, including Super
+Admin. Each approval row records `reviewerAuthority`, `stage` and `decision`.
+Critical-field edits to an approved/published non-Super-Admin event re-open
+approval (`decision: REAPPROVAL_REQUIRED`).
 
 **Publish authority (D-22).** Organizers are not granted `event:publish`; only
 Department Admin and Super Admin may publish after approval. Confirm D-22 if

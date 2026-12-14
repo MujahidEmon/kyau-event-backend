@@ -8,7 +8,10 @@ import {
 } from '../../utils/app-error.js';
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
+import { getOwnedMediaForPurpose } from '../media/media.service.js';
 import { issueTicket } from '../attendance/tickets.service.js';
+import { resolveUserKind } from '../access-control/access-control.service.js';
+import { queueTicketEmailForRegistration } from '../email/email.service.js';
 import { notifyRegistrationStatus, notifyEventUpdate } from '../notifications/notifications.service.js';
 import {
   canRegistrationTransition,
@@ -135,8 +138,9 @@ export async function register(userId, eventId, input) {
     where: { id: eventId },
     select: {
       id: true, status: true, visibility: true, audience: true, departmentId: true,
-      requiresApproval: true, capacity: true, registeredCount: true,
+      requiresApproval: true, allowWaitlist: true, capacity: true, registeredCount: true,
       registrationOpenAt: true, registrationCloseAt: true, startAt: true,
+      facultyRegistrationEnabled: true,
     },
   });
   if (!event) throw new NotFoundError('Event not found');
@@ -144,6 +148,15 @@ export async function register(userId, eventId, input) {
   // Only published events accept registrations.
   if (event.status !== 'PUBLISHED') {
     throw new UnprocessableError('Event is not open for registration', 'registration_closed');
+  }
+
+  // Faculty participation is opt-in per event. Students remain eligible.
+  const kind = await resolveUserKind(userId);
+  if ((kind.isFaculty || kind.isFacultyStaff) && !event.facultyRegistrationEnabled) {
+    throw new ForbiddenError(
+      'Faculty registration is not enabled for this event',
+      'faculty_registration_disabled',
+    );
   }
 
   const now = Date.now();
@@ -160,26 +173,39 @@ export async function register(userId, eventId, input) {
   const fields = await prisma.registrationFormField.findMany({ where: { eventId } });
   validateAnswers(fields, input.answers ?? []);
 
+  // Every attached document must be a file THIS user uploaded as a registration
+  // document. Without this, a caller could attach another user's private media
+  // (e.g. a payment proof) by guessing its id.
+  const documentMediaIds = input.documentMediaIds ?? [];
+  for (const mediaId of documentMediaIds) {
+    await getOwnedMediaForPurpose(userId, mediaId, 'REGISTRATION_DOCUMENT');
+  }
+
   const paymentConfig = await prisma.eventPaymentConfig.findUnique({ where: { eventId } });
 
-  return prisma.$transaction(async (tx) => {
+  const registration = await prisma.$transaction(async (tx) => {
     // Re-check inside the transaction and lock the event row.
     await tx.$queryRaw`SELECT id FROM events WHERE id = ${eventId}::uuid FOR UPDATE`;
     const current = await tx.event.findUnique({
       where: { id: eventId },
-      select: { registeredCount: true, capacity: true, requiresApproval: true, status: true },
+      select: { registeredCount: true, capacity: true, requiresApproval: true, allowWaitlist: true, status: true },
     });
 
     if (current.status !== 'PUBLISHED') {
       throw new UnprocessableError('Event is not open for registration', 'registration_closed');
     }
 
-    const status = initialStatusFor(current);
-    const holdsCapacity = CAPACITY_HOLDING_STATUSES.includes(status);
+    let status = initialStatusFor(current);
+    let holdsCapacity = CAPACITY_HOLDING_STATUSES.includes(status);
 
     if (holdsCapacity && current.registeredCount >= current.capacity) {
-      // Waiting list is not approved (D-B) — deny rather than invent a policy.
-      throw new ConflictError('Event is at capacity', 'capacity_exceeded');
+      if (current.allowWaitlist) {
+        // D-B resolved: a WAITLISTED entry does NOT consume a capacity slot.
+        status = 'WAITLISTED';
+        holdsCapacity = false;
+      } else {
+        throw new ConflictError('Event is at capacity', 'capacity_exceeded');
+      }
     }
 
     let registration;
@@ -199,7 +225,7 @@ export async function register(userId, eventId, input) {
             })),
           },
           documents: {
-            create: (input.documentMediaIds ?? []).map((mediaId) => ({ mediaId, documentType: 'REGISTRATION' })),
+            create: documentMediaIds.map((mediaId) => ({ mediaId, documentType: 'REGISTRATION' })),
           },
         },
         select: SELECT,
@@ -237,6 +263,13 @@ export async function register(userId, eventId, input) {
 
     return registration;
   });
+
+  // Queue the ticket email AFTER commit. Failures are swallowed inside the
+  // email module and can never affect the registration.
+  if (registration.status === 'CONFIRMED') {
+    queueTicketEmailForRegistration(registration.id).catch(() => {});
+  }
+  return registration;
 }
 
 export async function getMyRegistrations(userId, query) {
@@ -348,18 +381,25 @@ export async function reviewRegistration(principal, id, action, { reason = null,
       throw new ConflictError(`Cannot ${action} a registration in ${reg.status} status`, 'invalid_transition');
     }
 
-    let status = action === 'approve' ? 'APPROVED' : 'REJECTED';
+    const historyStatus = action === 'approve' ? 'APPROVED' : action === 'reject' ? 'REJECTED' : 'WAITLISTED';
+    let status = historyStatus;
 
-    // Capacity check on approval.
-    if (action === 'approve') {
+    // Capacity accounting: a PENDING/APPROVED/CONFIRMED registration already
+    // holds a slot. WAITLISTED does not. Moving into the waitlist releases a
+    // slot; approving a waitlisted entry must claim one.
+    const heldCapacity = CAPACITY_HOLDING_STATUSES.includes(reg.status);
+
+    if (action === 'approve' && reg.status === 'WAITLISTED') {
       const event = await tx.event.findUnique({ where: { id: reg.eventId }, select: { registeredCount: true, capacity: true } });
-      if (event.registeredCount > event.capacity) {
+      if (event.registeredCount >= event.capacity) {
         throw new ConflictError('Event is at capacity', 'capacity_exceeded');
       }
-    }
-
-    if (action === 'reject') {
-      await tx.event.update({ where: { id: reg.eventId }, data: { registeredCount: { decrement: 1 } } });
+      await tx.event.update({ where: { id: reg.eventId }, data: { registeredCount: { increment: 1 } } });
+    } else if (action !== 'approve' && heldCapacity) {
+      await tx.event.updateMany({
+        where: { id: reg.eventId, registeredCount: { gt: 0 } },
+        data: { registeredCount: { decrement: 1 } },
+      });
     }
 
     // Confirmation cascade on approve.
@@ -372,7 +412,7 @@ export async function reviewRegistration(principal, id, action, { reason = null,
       data: { status, ...(status === 'CONFIRMED' ? { confirmedAt: new Date() } : {}) },
       select: SELECT,
     });
-    await writeHistory(tx, id, reg.status, action === 'approve' ? 'APPROVED' : 'REJECTED', principal.userId, reason);
+    await writeHistory(tx, id, reg.status, historyStatus, principal.userId, reason);
     if (status === 'CONFIRMED') {
       await writeHistory(tx, id, 'APPROVED', 'CONFIRMED', principal.userId);
       // Issue the ticket within the same confirmation transaction.
@@ -395,6 +435,10 @@ export async function reviewRegistration(principal, id, action, { reason = null,
     status: result.notify.status,
     reason: result.notify.reason,
   }).catch(() => {});
+
+  if (result.updated.status === 'CONFIRMED') {
+    queueTicketEmailForRegistration(result.updated.id).catch(() => {});
+  }
 
   return result.updated;
 }
@@ -495,6 +539,11 @@ export async function cancelRegistration(userId, id, { reason = null } = {}) {
 
 export function waitlistNotApproved() {
   throw new FeatureUnavailableError('Waiting list is not enabled (decision D-B pending)');
+}
+
+/** Move a PENDING registration to the waitlist (D-B resolved). */
+export async function waitlistRegistration(principal, id, { reason = null, ip = null } = {}) {
+  return reviewRegistration(principal, id, 'waitlist', { reason, ip });
 }
 
 // ---------------------------------------------------------------------------

@@ -22,10 +22,18 @@ export const PERMISSION_KEYS = Object.freeze([
   // category
   'category:read', 'category:create', 'category:update', 'category:deactivate',
   // event
-  'event:create', 'event:update_draft', 'event:update', 'event:submit', 'event:approve',
+  'event:create', 'event:update_draft', 'event:update', 'event:submit',
+  // Two-stage approval: HOD (DEPT_ADMIN) reviews the first stage; `event:approve`
+  // / `event:reject` remain the final Super-Admin stage.
+  'event:hod_approve', 'event:hod_reject', 'event:approve',
   'event:reject', 'event:publish', 'event:cancel', 'event:complete', 'event:archive',
   'event:read_public', 'event:read_assigned', 'event:read_dept', 'event:read_any',
   'event:assign_staff',
+  // event operations
+  'food:read', 'food:manage', 'volunteer:manage',
+  // venue / room allocation
+  'venue:read', 'venue:manage', 'venue:request', 'venue:approve', 'venue:cancel',
+  'venue:read_allocations',
   // registration
   'registration:create_self', 'registration:read_self', 'registration:cancel_self',
   'registration:read_assigned', 'registration:read_dept', 'registration:read_participant_data',
@@ -58,6 +66,10 @@ const SELF_SERVICE_PERMISSIONS = [
   'payment:read_self',
   'certificate:read_self',
   'feedback:submit_self',
+  // Reading the venue catalogue is not sensitive: both clients need it to render
+  // the venue picker during event creation and to show a venue's name/booking
+  // state on event detail pages.
+  'venue:read',
 ];
 
 /**
@@ -85,13 +97,23 @@ export const ROLE_DEFINITIONS = Object.freeze({
       'event:update_draft',
       'event:update',
       'event:submit',
-      // NOTE: event:approve / event:reject omitted — open decision D-5.
+      // HOD reviews the first approval stage (two-stage workflow). The final
+      // event:approve / event:reject remain Super-Admin-only.
+      'event:hod_approve',
+      'event:hod_reject',
       'event:publish',
       'event:cancel',
       'event:complete',
       'event:archive',
       'event:read_dept',
       'event:assign_staff',
+      // Head of Department (the DEPT_ADMIN role) is the ONLY role permitted to
+      // request a room for a department event. `venue:approve` is deliberately
+      // absent — approval is a Super Admin action.
+      'venue:read',
+      'venue:request',
+      'venue:cancel',
+      'venue:read_allocations',
       'registration:read_dept',
       'registration:read_participant_data',
       'registration:approve',
@@ -109,15 +131,31 @@ export const ROLE_DEFINITIONS = Object.freeze({
       'report:read_assigned',
       'report:read_dept',
       'report:export',
+      'feedback:read_summary',
+      'certificate:issue',
+      'certificate:revoke',
     ],
   },
 
   ORGANIZER: {
     scope: 'DEPARTMENT',
-    // Only event creation/editing at department level. Operational event rights
-    // come from an ORGANIZER assignment on the specific event.
-    permissions: ['event:create', 'event:update_draft', 'event:update'],
+    // Event authoring at department level. `event:submit` lets an organizer move
+    // their own draft into review; `event:read_dept` lets them list and open the
+    // events they create. Operational rights (registrations, payments, check-in)
+    // still come only from an ORGANIZER assignment on the specific event.
+    permissions: ['event:create', 'event:update_draft', 'event:update', 'event:submit', 'event:read_dept'],
   },
+
+  // FACULTY is the primary faculty role. ORGANIZER is kept as a legacy alias so
+  // existing assignments keep working; both grant the same event-authoring set.
+  FACULTY: {
+    scope: 'DEPARTMENT',
+    permissions: ['event:create', 'event:update_draft', 'event:update', 'event:submit', 'event:read_dept'],
+  },
+
+  // Faculty staff participate and take on assigned event duties, but cannot
+  // create events by default (prompt §4).
+  FACULTY_STAFF: { scope: 'SELF', permissions: [...SELF_SERVICE_PERMISSIONS] },
 
   STUDENT: { scope: 'SELF', permissions: [...SELF_SERVICE_PERMISSIONS] },
   GUEST: { scope: 'SELF', permissions: [...SELF_SERVICE_PERMISSIONS] },
@@ -129,38 +167,51 @@ export const ROLE_DEFINITIONS = Object.freeze({
  * Permissions granted by an event assignment of each type, scoped to that
  * single event. An assignment to Event A grants nothing for Event B.
  */
+// The organizer bundle is shared by the legacy ORGANIZER type and the new
+// EVENT_ORGANIZER role so the two cannot drift apart.
+const ORGANIZER_EVENT_GRANTS = Object.freeze([
+  'event:update_draft',
+  'event:update',
+  'event:submit',
+  // Lifecycle actions for the organizer's OWN assigned event
+  // (ROLE-PERMISSIONS §5.2 E-09/E-10/E-11). Scoped to this event only by the
+  // assignment itself.
+  'event:cancel',
+  'event:complete',
+  'event:archive',
+  'event:read_assigned',
+  'event:assign_staff',
+  // An assigned organizer can see the room requested/allocated for the event
+  // but cannot raise the request (that is the Head of Department's authority)
+  // nor approve it (Super Admin only).
+  'venue:read',
+  'venue:read_allocations',
+  'registration:read_assigned',
+  'registration:read_participant_data',
+  'registration:approve',
+  'registration:reject',
+  'registration:waitlist',
+  'registration:export',
+  'payment:configure',
+  'payment:read_assigned',
+  'payment:add_note',
+  'attendance:checkin',
+  'attendance:manual_checkin',
+  'attendance:correct',
+  'attendance:read_assigned',
+  'committee:manage',
+  'committee:manage_tasks',
+  'committee:read_assigned',
+  'report:read_assigned',
+  'report:export',
+  'feedback:read_summary',
+  'certificate:issue',
+  'certificate:revoke',
+]);
+
 export const ASSIGNMENT_GRANTS = Object.freeze({
-  ORGANIZER: [
-    'event:update_draft',
-    'event:update',
-    'event:submit',
-    // Lifecycle actions for the organizer's OWN assigned event
-    // (ROLE-PERMISSIONS §5.2 E-09/E-10/E-11). Scoped to this event only by the
-    // assignment itself.
-    'event:cancel',
-    'event:complete',
-    'event:archive',
-    'event:read_assigned',
-    'event:assign_staff',
-    'registration:read_assigned',
-    'registration:read_participant_data',
-    'registration:approve',
-    'registration:reject',
-    'registration:waitlist',
-    'registration:export',
-    'payment:configure',
-    'payment:read_assigned',
-    'payment:add_note',
-    'attendance:checkin',
-    'attendance:manual_checkin',
-    'attendance:correct',
-    'attendance:read_assigned',
-    'committee:manage',
-    'committee:manage_tasks',
-    'committee:read_assigned',
-    'report:read_assigned',
-    'report:export',
-  ],
+  ORGANIZER: [...ORGANIZER_EVENT_GRANTS],
+  EVENT_ORGANIZER: [...ORGANIZER_EVENT_GRANTS],
 
   PAYMENT_VERIFIER: [
     'payment:read_assigned',
@@ -183,6 +234,40 @@ export const ASSIGNMENT_GRANTS = Object.freeze({
   COMMITTEE_MEMBER: ['committee:read_assigned', 'committee:update_own_task'],
 
   VOLUNTEER: ['committee:update_own_task'],
+
+  // ---- Event-scoped operational roles (prompt §6) --------------------------
+  // Each bundle is scoped to the single event the assignment belongs to.
+
+  ATTENDANCE_SCANNER: [
+    'attendance:checkin',
+    'attendance:manual_checkin',
+    'attendance:read_assigned',
+  ],
+
+  REGISTRATION_MANAGER: [
+    'registration:read_assigned',
+    'registration:read_participant_data',
+    'registration:approve',
+    'registration:reject',
+    'registration:waitlist',
+    'registration:export',
+  ],
+
+  FOOD_MANAGER: ['food:read', 'food:manage'],
+
+  // Refund recording stays Super-Admin-only (D-10).
+  FINANCE_MANAGER: ['payment:configure', 'payment:read_assigned', 'payment:add_note'],
+
+  CERTIFICATE_MANAGER: ['certificate:issue', 'certificate:revoke'],
+
+  VOLUNTEER_COORDINATOR: ['volunteer:manage', 'committee:manage_tasks', 'committee:read_assigned'],
+
+  EVENT_STAFF: [
+    'event:read_assigned',
+    'registration:read_assigned',
+    'attendance:read_assigned',
+    'report:read_assigned',
+  ],
 });
 
 /** Permissions granted by committee membership, based on the in-committee role. */

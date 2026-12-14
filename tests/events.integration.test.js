@@ -158,13 +158,19 @@ suite('Events integration (real DB)', () => {
     // only has create/update; submit comes from an assignment, so use dept admin)
     const submit = await act(ids.deptAdmin1, id, 'submit');
     expect(submit.status).toBe(200);
-    expect(submit.body.data.status).toBe('SUBMITTED');
+    // The creator is a FACULTY/ORGANIZER, so the HOD stage comes first.
+    expect(submit.body.data.status).toBe('PENDING_HOD_APPROVAL');
 
-    // approve is denied for dept admin by default (D-5) — only Super Admin
+    // Final approval is still Super-Admin-only; the HOD cannot skip their stage.
     const deniedApprove = await act(ids.deptAdmin1, id, 'approve', {});
     expect(deniedApprove.status).toBe(403);
 
-    // Super Admin approves
+    // HOD first-stage approval.
+    const hodApprove = await act(ids.deptAdmin1, id, 'hod-approve', { note: 'ok' });
+    expect(hodApprove.status).toBe(200);
+    expect(hodApprove.body.data.status).toBe('PENDING_SUPER_ADMIN_APPROVAL');
+
+    // Super Admin final approval.
     const approve = await act(ids.superAdmin, id, 'approve', { note: 'ok' });
     expect(approve.status).toBe(200);
     expect(approve.body.data.status).toBe('APPROVED');
@@ -182,7 +188,13 @@ suite('Events integration (real DB)', () => {
 
     // history recorded every transition
     const history = await prisma.eventStatusHistory.findMany({ where: { eventId: id }, orderBy: { createdAt: 'asc' } });
-    expect(history.map((h) => h.toStatus)).toEqual(['DRAFT', 'SUBMITTED', 'APPROVED', 'PUBLISHED']);
+    expect(history.map((h) => h.toStatus)).toEqual([
+      'DRAFT',
+      'PENDING_HOD_APPROVAL',
+      'PENDING_SUPER_ADMIN_APPROVAL',
+      'APPROVED',
+      'PUBLISHED',
+    ]);
   });
 
   it('rejects illegal transition: publish directly from DRAFT (409)', async () => {
@@ -198,12 +210,12 @@ suite('Events integration (real DB)', () => {
     expect(res.status).toBe(409);
   });
 
-  it('super admin rejects a submitted event, then it can be edited and resubmitted', async () => {
+  it('HOD rejects a submitted faculty event, then it can be edited and resubmitted', async () => {
     const created = await createEventAs(ids.organizer1);
     const id = created.body.data.id;
     await act(ids.deptAdmin1, id, 'submit');
 
-    const rejected = await act(ids.superAdmin, id, 'reject', { reason: 'Missing speaker details' });
+    const rejected = await act(ids.deptAdmin1, id, 'hod-reject', { reason: 'Missing speaker details' });
     expect(rejected.status).toBe(200);
     expect(rejected.body.data.status).toBe('REJECTED');
 
@@ -217,7 +229,7 @@ suite('Events integration (real DB)', () => {
 
     const resubmit = await act(ids.deptAdmin1, id, 'submit');
     expect(resubmit.status).toBe(200);
-    expect(resubmit.body.data.status).toBe('SUBMITTED');
+    expect(resubmit.body.data.status).toBe('PENDING_HOD_APPROVAL');
   });
 
   it('dept admin cannot manage events in another department (404)', async () => {

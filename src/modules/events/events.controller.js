@@ -45,6 +45,8 @@ function transition(action) {
 }
 
 export const submit = transition('submit');
+export const hodApprove = transition('hod_approve');
+export const hodReject = transition('hod_reject');
 export const approve = transition('approve');
 export const reject = transition('reject');
 export const publish = transition('publish');

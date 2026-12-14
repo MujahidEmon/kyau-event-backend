@@ -2,7 +2,7 @@
 
 **Project:** KYAU University Event & Seminar Management System
 **Document role:** Approved-scope summary. **`PROJECT_CONTEXT.md` is the top-level source of truth**; this PRD restates and organises it. On conflict, `PROJECT_CONTEXT.md` wins.
-**Status:** Documentation phase. No code implemented.
+**Status:** Implemented (MVP scope). See `docs/HANDOVER.md` for the implemented / partial / deferred split.
 
 **Labels:** `[CONFIRMED]` = requirement from `PROJECT_CONTEXT.md` · `[PROPOSED]` = needs approval · `[OPEN]` = unresolved decision, do not guess.
 

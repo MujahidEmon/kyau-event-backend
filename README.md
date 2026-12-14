@@ -2,7 +2,7 @@
 
 Backend REST API for the Khwaja Yunus Ali University (KYAU) event, seminar, workshop, conference, training, and department-tour management platform.
 
-**Status: implemented and tested.** 541 tests pass against a real PostgreSQL instance. See [docs/HANDOVER.md](docs/HANDOVER.md) for what is implemented, partial, and not implemented — that document is the place to start if you are taking this over.
+**Status: implemented and tested.** The full suite (593 tests, 41 files) passes against a real PostgreSQL instance; the integration suites require a database and skip without one. See `.github/workflows/ci.yml` for the exact commands. Start with [docs/HANDOVER.md](docs/HANDOVER.md) for what is implemented, partial, and not implemented.
 
 ## Source of truth
 
@@ -116,8 +116,8 @@ Copy `.env.example` → `.env`. Values are placeholders; fill in real ones as ea
 | `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | no | global rate limit |
 | `REDIS_URL` | no | shared rate-limit store. Set it when running more than one instance so limits aggregate; leave empty for a single instance |
 | `DATABASE_URL` | **required** | PostgreSQL connection string |
-| `JWT_ACCESS_SECRET` / `JWT_ACCESS_TTL` | **required** in production | auth |
-| `JWT_REFRESH_SECRET` / `JWT_REFRESH_TTL` | **required** in production | auth |
+| `JWT_ACCESS_SECRET` / `JWT_ACCESS_TTL` | **required** in production | access-token signing |
+| `JWT_REFRESH_TTL` | no | refresh-token lifetime (refresh tokens are opaque and hashed, not signed) |
 | `CLOUDINARY_*` | **required** in production | private media / payment proof |
 | `ENABLE_API_DOCS` | no | serve Swagger UI in production (`true`) |
 
@@ -139,8 +139,8 @@ The human-readable narrative contract remains in `docs/API-CONTRACT.md`.
 
 ### API surface (summary)
 
-88 operations across auth, users, departments, event categories, events,
-registrations, payments, tickets, attendance, committees, tours, notifications,
+151 operations across auth, users, departments, event categories, events,
+sessions, speakers, venues, registrations, payments, tickets, attendance, committees, tours, notifications,
 reports and media. See `/api/v1/openapi.json` for the authoritative list.
 
 All responses use the envelope `{ success, message, data, meta }`; errors use `{ success: false, message, code, errors? }`.
@@ -151,7 +151,7 @@ Requires PostgreSQL and a `DATABASE_URL`.
 
 ```bash
 npx prisma migrate deploy   # apply migrations
-npm run prisma:seed         # idempotent: 7 roles + 6 categories
+npm run prisma:seed         # idempotent: 9 roles + 10 departments + 6 categories + 4 venues
 ```
 
 Health checks: `/api/v1/health` (liveness, no DB) and `/api/v1/health/ready`
@@ -161,11 +161,15 @@ Health checks: `/api/v1/health` (liveness, no DB) and `/api/v1/health/ready`
 
 ```bash
 npm test
-# → 8 files, 49 tests (health, readiness, validation, authorization, pagination,
-#   permissions, request-id/error-handling, environment validation)
+# → unit tests always run; the 20 integration suites require a real PostgreSQL
+#   via TEST_DATABASE_URL or DATABASE_URL and SKIP (not fail) without one.
 ```
 
-Tests run against the assembled Express app via Supertest; no external services required at this stage.
+Set `TEST_DATABASE_URL` to a database with `npx prisma migrate deploy` applied and
+`npm run prisma:seed` run once. CI does this automatically
+(`.github/workflows/ci.yml`). Integration suites exercise transactions, partial
+unique indexes and concurrency, which cannot be faked meaningfully — so a run
+without a database proves far less than one with it.
 
 Never commit `.env` or any real secret.
 
@@ -178,6 +182,8 @@ Never commit `.env` or any real secret.
 | [docs/PRD.md](docs/PRD.md) | Product requirements, scope, MVP vs post-MVP. |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Modules, layers, boundaries, technical decisions. |
 | [docs/WORKFLOWS.md](docs/WORKFLOWS.md) | Event, registration, payment, ticket, check-in workflows and state machines. |
+| [docs/VENUES.md](docs/VENUES.md) | Venue & room allocation design, constraints, and permissions. |
+| [docs/WORKFLOW-REFERENCE.md](docs/WORKFLOW-REFERENCE.md) | Full workflow reference (source of [`KYAU-Event-Platform-Workflows.pdf`](docs/KYAU-Event-Platform-Workflows.pdf)). |
 | [docs/ROLE-PERMISSIONS.md](docs/ROLE-PERMISSIONS.md) | Role scopes and the permission matrix. |
 | [docs/ERD.md](docs/ERD.md) | Proposed data model (ERD, data dictionary, constraints). |
 | [docs/API-CONTRACT.md](docs/API-CONTRACT.md) | Proposed REST endpoints, validation, errors, pagination. |
@@ -188,9 +194,11 @@ Never commit `.env` or any real secret.
 | [docs/MUST-DO-IMPLEMENTATION.md](docs/MUST-DO-IMPLEMENTATION.md) | OpenAPI + shared rate-limit store; what remains. |
 | [docs/DEVELOPMENT-PLAN.md](docs/DEVELOPMENT-PLAN.md) | Milestones, tasks, and current status. |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log: confirmed, proposed, open. |
+| [docs/CHANGELOG.md](docs/CHANGELOG.md) | Notable changes over time. |
+| [docs/MASTER-PROMPT.md](docs/MASTER-PROMPT.md) | **Start here for any new AI-agent session.** Repo rules, architecture, DoD, Git/GitHub push protocol. |
 | [AI_AGENT_PROMPT_PACK.md](AI_AGENT_PROMPT_PACK.md) | Step-by-step build prompts and approval gates. |
 
-Additional docs required by `PROJECT_CONTEXT.md` §13 and still to be created: `docs/ERD.md`, `docs/API-CONTRACT.md`, `docs/CHANGELOG.md`, `docs/STATE-TRANSITIONS.md` (see DEVELOPMENT-PLAN).
+Additional docs: `docs/CHANGELOG.md` records notable changes. `PROJECT_CONTEXT.md` §13 documentation set is complete except for a deployed backup/restore procedure, which depends on a hosting decision (`D-15`).
 
 ## Working rules for contributors and AI agents `[CONFIRMED]`
 

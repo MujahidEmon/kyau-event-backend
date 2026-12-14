@@ -1060,3 +1060,41 @@ This contract is a **proposal**. Before Prompt 06 (implementation):
 4. Only then are endpoints implemented, in the order of [DEVELOPMENT-PLAN.md](DEVELOPMENT-PLAN.md).
 
 **No endpoint is implemented until this gate passes.**
+
+---
+
+## 18. Additions — 2026-12-14
+
+These endpoints are implemented; `src/docs/openapi.js` is the machine-readable
+contract and `tests/openapi.test.js` enforces it.
+
+| Method | Path | Permission | Notes |
+|---|---|---|---|
+| POST | `/events/{id}/hod-approve` | `event:hod_approve` | HOD first stage; actor ≠ creator |
+| POST | `/events/{id}/hod-reject` | `event:hod_reject` | Reason required; actor ≠ creator |
+| POST | `/events/{id}/approve` \| `/reject` | `event:approve` \| `event:reject` | Final Super-Admin stage |
+| PATCH | `/events/{eventId}/assignments/{assignmentId}` | `event:assign_staff` | Change role source / permissions |
+| GET | `/events/{eventId}/assignments/history` | `event:assign_staff` | Append-only team history |
+| GET | `/events/{eventId}/assignable-users` | `event:assign_staff` | `q`, `role`, `departmentId`; ACTIVE only |
+| GET/POST | `/events/{eventId}/event-roles` | `event:assign_staff` | Per-event custom roles |
+| DELETE | `/events/{eventId}/event-roles/{roleId}` | `event:assign_staff` | `409 role_in_use` if assigned |
+| GET | `/events/{eventId}/certificates/eligible` | `certificate:issue` | `alreadyIssued` flag |
+| POST | `/events/{eventId}/certificates/bulk` | `certificate:issue` | Idempotent bulk issuance |
+| GET | `/events/{eventId}/email-deliveries` | `report:read_assigned` \| `event:update` | Masked recipients; no payload |
+
+**Assignment body**
+
+```json
+{
+  "userId": "<uuid>",
+  "assignmentType": "REGISTRATION_MANAGER",
+  "permissions": ["registration:read_assigned"]
+}
+```
+
+Exactly one of `assignmentType` / `customRoleId` is required. A non-Super-Admin
+may only grant permissions they hold (`403 permission_escalation`). Assignments
+remain scoped to the single event.
+
+**Event flags** added to create/update bodies: `facultyRegistrationEnabled`,
+`studentsMustRegister`, `attendanceMandatory`.

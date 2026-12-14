@@ -39,4 +39,34 @@ describe('loadEnv', () => {
     expect(env.PORT).toBe(8123);
     expect(env.rateLimit.max).toBe(250);
   });
+
+  it('refuses to boot in production without required secrets', () => {
+    expect(() => loadEnv({ NODE_ENV: 'production' })).toThrow(
+      /Missing required environment variable\(s\) in production/,
+    );
+  });
+
+  it('names each missing production secret', () => {
+    let message = '';
+    try {
+      loadEnv({ NODE_ENV: 'production', DATABASE_URL: 'postgresql://u:p@h:5432/d' });
+    } catch (err) {
+      message = err.message;
+    }
+    expect(message).toContain('JWT_ACCESS_SECRET');
+    expect(message).toContain('CLOUDINARY_CLOUD_NAME');
+    expect(message).not.toContain('DATABASE_URL');
+  });
+
+  it('boots in production when secrets are present', () => {
+    const env = loadEnv({
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://u:p@h:5432/d',
+      JWT_ACCESS_SECRET: 'a'.repeat(32),
+      CLOUDINARY_CLOUD_NAME: 'cloud',
+      CLOUDINARY_API_KEY: 'key',
+      CLOUDINARY_API_SECRET: 'secret',
+    });
+    expect(env.isProduction).toBe(true);
+  });
 });

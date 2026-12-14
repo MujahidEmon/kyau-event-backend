@@ -63,6 +63,14 @@ usersRouter.patch(
   controller.updateStatus,
 );
 
+// Admin-generated password reset (D-3: no email provider; token delivered out of band).
+usersRouter.post(
+  '/:id/password-reset',
+  validate({ params: userIdParamsSchema }),
+  policy('user:update', { scope: 'any' }),
+  controller.createPasswordReset,
+);
+
 usersRouter.get(
   '/:id/roles',
   validate({ params: userIdParamsSchema }),

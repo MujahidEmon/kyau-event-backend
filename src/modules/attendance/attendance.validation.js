@@ -21,6 +21,13 @@ export const correctionSchema = z
   .object({
     correctionType: z.enum(CORRECTION_TYPES),
     reason: z.string().trim().min(5).max(300),
+    // EDIT only: the corrected values. Ignored for UNDO.
+    method: z.enum(['QR', 'MANUAL']).optional(),
+    checkedInAt: z
+      .string()
+      .datetime({ offset: true })
+      .transform((v) => new Date(v))
+      .optional(),
   })
   .strict();
 

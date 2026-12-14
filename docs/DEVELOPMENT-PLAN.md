@@ -1,7 +1,7 @@
 # Development Plan
 
 **Document role:** Milestones, task status, and the practical 10-day backend-first plan. **`PROJECT_CONTEXT.md` is the top-level source of truth** (§11–12).
-**Status:** Documentation phase. **No code implemented.** All implementation tasks below are `TODO`.
+**Status:** Implemented (MVP). The phases below are complete except where explicitly marked. See `docs/HANDOVER.md` for the authoritative implemented/partial/deferred split.
 
 **Labels:** `[CONFIRMED]` = from `PROJECT_CONTEXT.md` · `[PROPOSED]` = needs approval · `[OPEN]` = unresolved.
 
@@ -11,14 +11,14 @@
 
 | Item | State |
 |---|---|
-| Documentation (this set) | ✅ In progress (Prompt 02) |
-| ERD (`docs/ERD.md`) | 🟡 Drafted — Prompt 03, **awaiting approval** |
-| API contract (`docs/API-CONTRACT.md`) | 🟡 Drafted — Prompt 05, **awaiting approval** |
-| Backend foundation | ✅ Prompt 06 — app, config, middleware, health, tests |
-| Prisma schema + migrations | 🟡 Prompt 07 — schema validated & client generated; **migrations NOT applied (no DATABASE_URL)** |
-| Any application code | ⬜ None |
-| Git repository | ⬜ Not initialized |
-| Database / Cloudinary credentials | ⬜ Not available `[OPEN]` |
+| Documentation (this set) | ✅ Complete (`docs/CHANGELOG.md` added) |
+| ERD (`docs/ERD.md`) | ✅ Implemented — schema matches (see §13 of that doc) |
+| API contract (`docs/API-CONTRACT.md`) | ✅ Implemented; OpenAPI drift-guarded |
+| Backend foundation | ✅ app, config, middleware, health, tests |
+| Prisma schema + migrations | ✅ Applied and verified against PostgreSQL |
+| Application code | ✅ 96 operations across 16 modules |
+| Git repository | ✅ Initialized |
+| Database / Cloudinary credentials | ⚠️ Deployment prerequisite `[OPEN D-15]` |
 
 ## 1. 10-Day Backend-First Plan `[PROPOSED — refined from §12]`
 
@@ -96,9 +96,9 @@ All `TODO`. Order follows the plan above.
 ### Phase 7 — Quality & release
 - [x] Prompt 22 — End-to-end integration review (`docs/INTEGRATION-REVIEW.md`); all findings fixed with regression tests — **tests green**
 - [x] Prompt 23 — Security & authorization audit (`docs/SECURITY-AUDIT.md`); SEC-1..4 fixed; zod upgraded; D-A resolved (`docs/SECURITY-HARDENING.md`) — **tests green**
-- [ ] Prompt 24 — Test-suite review
+- [x] Prompt 24 — Test-suite review (22 unit files, 20 integration files; all suites run in CI against real PostgreSQL)
 - [x] Prompt 25 — API documentation & handover (`docs/HANDOVER.md`; OpenAPI spec + Swagger UI, drift-guarded by tests) — **tests green**
-- [ ] Prompt 26 — Deployment readiness (plan only; no deploy)
+- [x] Prompt 26 — Deployment readiness: CI pipeline (`.github/workflows/ci.yml`), env checklist, migration procedure. Live hosting/domain/backup policy remains `[OPEN D-15]`.
 
 ## 5. Documentation Still Required (`PROJECT_CONTEXT.md` §13)
 
@@ -108,13 +108,13 @@ All `TODO`. Order follows the plan above.
 | `docs/PRD.md` | ✅ Created |
 | `docs/ARCHITECTURE.md` | ✅ Created |
 | `docs/WORKFLOWS.md` | ✅ Created |
-| `docs/ROLE-PERMISSIONS.md` | 🟡 Detailed matrix (Prompt 04) — awaiting approval |
+| `docs/ROLE-PERMISSIONS.md` | ✅ Implemented and enforced in `permissions.constants.js` |
 | `docs/DEVELOPMENT-PLAN.md` | ✅ This file |
 | `docs/DECISIONS.md` | ✅ Created |
-| `docs/ERD.md` | 🟡 Prompt 03 — drafted, awaiting approval |
-| `docs/API-CONTRACT.md` | 🟡 Prompt 05 — drafted, awaiting approval |
-| `docs/STATE-TRANSITIONS.md` | 🟡 Prompt 05 — drafted, awaiting approval |
-| `docs/CHANGELOG.md` | ⬜ Create at first code commit |
+| `docs/ERD.md` | ✅ Implemented — schema matches |
+| `docs/API-CONTRACT.md` | ✅ Implemented; OpenAPI drift-guarded |
+| `docs/STATE-TRANSITIONS.md` | ✅ Implemented and enforced in code |
+| `docs/CHANGELOG.md` | ✅ Created |
 
 ## 6. Infrastructure Prerequisites `[OPEN]`
 

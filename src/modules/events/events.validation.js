@@ -14,7 +14,12 @@ const baseEventFields = {
   departmentId: z.string().uuid(),
   visibility: z.enum(['PUBLIC', 'PRIVATE']).default('PRIVATE'),
   audience: z.enum(['UNIVERSITY', 'DEPARTMENT', 'DEPARTMENT_AND_GUESTS']).default('UNIVERSITY'),
+  // Free-text fallback for off-campus or unmanaged locations.
   venue: z.string().trim().max(200).optional(),
+  // A managed room from the Venue catalogue. Booking the room is a separate
+  // request/approval workflow (see the venues module); setting it on the event
+  // only records the intended/preferred room.
+  venueId: z.string().uuid().optional(),
   timezone: z.string().trim().max(64).default('Asia/Dhaka'),
   startAt: isoDate,
   endAt: isoDate,
@@ -22,6 +27,10 @@ const baseEventFields = {
   registrationCloseAt: isoDate,
   capacity: z.coerce.number().int().min(0).max(1_000_000),
   requiresApproval: z.coerce.boolean(),
+  allowWaitlist: z.coerce.boolean().default(false),
+  facultyRegistrationEnabled: z.coerce.boolean().default(false),
+  studentsMustRegister: z.coerce.boolean().default(true),
+  attendanceMandatory: z.coerce.boolean().default(false),
   coverMediaId: z.string().uuid().optional(),
   contactEmail: z.string().email().max(254).optional(),
   contactPhone: z.string().trim().max(20).optional(),

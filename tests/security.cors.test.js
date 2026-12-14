@@ -7,6 +7,11 @@ const suite = dbUrl ? describe : describe.skip;
 let app;
 beforeAll(async () => {
   process.env.JWT_ACCESS_SECRET ||= 'cors-access-secret-0123456789';
+  // Pin the reflect-all mode this suite asserts on. A developer's local `.env`
+  // may set an explicit origin allow-list (where credentials are legitimately
+  // ON), so the suite must not depend on the ambient value. `loadEnvFile` does
+  // not override variables already present in process.env, so this wins.
+  process.env.CORS_ORIGINS = '*';
   const { createApp } = await import('../src/app.js');
   app = createApp();
 });

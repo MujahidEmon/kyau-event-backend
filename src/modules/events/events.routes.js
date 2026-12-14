@@ -76,6 +76,24 @@ eventsRouter.post(
   controller.submit,
 );
 
+// First approval stage — the department's HOD reviews a faculty submission.
+eventsRouter.post(
+  '/:id/hod-approve',
+  authenticate(),
+  validate({ params: eventIdParamsSchema, body: approveEventSchema }),
+  policy('event:hod_approve', { scope: 'any' }),
+  controller.hodApprove,
+);
+
+eventsRouter.post(
+  '/:id/hod-reject',
+  authenticate(),
+  validate({ params: eventIdParamsSchema, body: rejectEventSchema }),
+  policy('event:hod_reject', { scope: 'any' }),
+  controller.hodReject,
+);
+
+// Final approval stage — Super Admin only.
 eventsRouter.post(
   '/:id/approve',
   authenticate(),

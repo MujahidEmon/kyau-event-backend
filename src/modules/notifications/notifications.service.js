@@ -9,6 +9,9 @@ export const NOTIFICATION_TYPES = Object.freeze({
   PAYMENT_STATUS: 'PAYMENT_STATUS',
   EVENT_ANNOUNCEMENT: 'EVENT_ANNOUNCEMENT',
   EVENT_UPDATE: 'EVENT_UPDATE',
+  EVENT_APPROVAL_REQUEST: 'EVENT_APPROVAL_REQUEST',
+  EVENT_APPROVAL_DECISION: 'EVENT_APPROVAL_DECISION',
+  CERTIFICATE_ISSUED: 'CERTIFICATE_ISSUED',
 });
 
 /**
@@ -99,5 +102,39 @@ export function notifyEventUpdate(recipientIds, { eventId, eventTitle, message }
       body: `${eventTitle}: ${message}`,
       data: { eventId },
     })),
+  );
+}
+
+export function notifyEventApprovalRequest(recipientIds, { eventId, eventTitle, stage }) {
+  return notify(
+    recipientIds.map((userId) => ({
+      userId,
+      type: NOTIFICATION_TYPES.EVENT_APPROVAL_REQUEST,
+      title: 'Event awaiting approval',
+      body: `"${eventTitle}" is awaiting ${stage === 'HOD' ? 'HOD' : 'Super Admin'} approval.`,
+      data: { eventId, stage },
+    })),
+  );
+}
+
+export function notifyEventApprovalDecision(userId, { eventId, eventTitle, status, stage, reason }) {
+  return notifyOne(
+    userId,
+    NOTIFICATION_TYPES.EVENT_APPROVAL_DECISION,
+    'Event approval update',
+    reason
+      ? `"${eventTitle}" is now ${status} at the ${stage} stage. Reason: ${reason}`
+      : `"${eventTitle}" is now ${status} at the ${stage} stage.`,
+    { eventId, status, stage },
+  );
+}
+
+export function notifyCertificateIssued(userId, { eventId, eventTitle, certificateId }) {
+  return notifyOne(
+    userId,
+    NOTIFICATION_TYPES.CERTIFICATE_ISSUED,
+    'Certificate issued',
+    `Your certificate for "${eventTitle}" is available.`,
+    { eventId, certificateId },
   );
 }

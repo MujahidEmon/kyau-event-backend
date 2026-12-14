@@ -14,6 +14,10 @@ const SORTABLE = ['submittedAt', 'amount', 'status'];
 // Payment statuses that allow a new submission.
 const SUBMITTABLE_FROM = ['UNPAID', 'REJECTED', 'RESUBMISSION_REQUIRED'];
 
+// A payment may only be submitted against a live registration. REJECTED,
+// CANCELLED and WITHDRAWN registrations are terminal for payment.
+const PAYMENT_ELIGIBLE_REGISTRATION_STATUSES = ['PENDING', 'APPROVED', 'CONFIRMED'];
+
 function assertCanManage(principal, event) {
   if (principal.isSuperAdmin) return;
   if (event.departmentId && principal.departmentPermissions.has(event.departmentId)) {
@@ -265,6 +269,22 @@ export async function submitPayment(userId, registrationId, input, { ip } = {}) 
   // Ownership: the registration must belong to the authenticated caller.
   if (!registration || registration.userId !== userId) {
     throw new NotFoundError('Registration not found');
+  }
+
+  // A cancelled / rejected / withdrawn registration can no longer accept a
+  // payment. Without this guard a participant could cancel, then still submit
+  // payment on the dead registration.
+  if (!PAYMENT_ELIGIBLE_REGISTRATION_STATUSES.includes(registration.status)) {
+    throw new ConflictError(
+      `Cannot submit payment for a registration in ${registration.status} status`,
+      'invalid_transition',
+    );
+  }
+  if (registration.event.status === 'CANCELLED' || registration.event.status === 'ARCHIVED') {
+    throw new ConflictError(
+      `Cannot submit payment for an event in ${registration.event.status} status`,
+      'invalid_transition',
+    );
   }
 
   const config = await prisma.eventPaymentConfig.findUnique({

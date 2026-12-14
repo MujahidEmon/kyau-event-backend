@@ -1,7 +1,7 @@
 # Architecture
 
 **Document role:** Proposed architecture for the backend. **`PROJECT_CONTEXT.md` is the top-level source of truth**; this document elaborates §7 without overriding it.
-**Status:** Documentation phase. No code implemented.
+**Status:** Implemented. The modular monolith described here is live; see `docs/HANDOVER.md` for what is implemented versus deferred.
 
 **Labels:** `[CONFIRMED]` = from `PROJECT_CONTEXT.md` · `[PROPOSED]` = needs approval · `[OPEN]` = unresolved.
 
@@ -166,7 +166,7 @@ kyau-event-backend/
 ├── prisma/
 │   ├── schema.prisma
 │   ├── migrations/            # incl. hand-written SQL for partial unique indexes
-│   └── seed.js                # idempotent: 6 categories + system roles only
+│   └── seed.js                # idempotent: roles + departments + categories + venues
 ├── src/
 │   ├── config/
 │   │   ├── env.js

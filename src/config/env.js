@@ -34,12 +34,32 @@ const envSchema = z.object({
 
   JWT_ACCESS_SECRET: optionalString(z.string().min(16)),
   JWT_ACCESS_TTL: z.string().default('15m'),
-  JWT_REFRESH_SECRET: optionalString(z.string().min(16)),
+  // Refresh tokens are opaque random values (not JWTs), so they are hashed and
+  // looked up — there is no signing secret to configure for them.
   JWT_REFRESH_TTL: z.string().default('7d'),
 
   CLOUDINARY_CLOUD_NAME: optionalString(z.string()),
   CLOUDINARY_API_KEY: optionalString(z.string()),
   CLOUDINARY_API_SECRET: optionalString(z.string()),
+
+  // D-1 resolved: admin-created accounts by default. Public self-registration is
+  // opt-in; when enabled it creates PENDING accounts that require activation.
+  ALLOW_SELF_REGISTRATION: z
+    .enum(['true', 'false', '1', '0'])
+    .default('false')
+    .transform((value) => value === 'true' || value === '1'),
+
+  // Email delivery (Resend). Optional: without an API key, emails are recorded
+  // as SKIPPED and logged rather than failing a registration/ticket workflow.
+  RESEND_API_KEY: optionalString(z.string().min(8)),
+  RESEND_FROM_EMAIL: z.string().default('KYAU Events <onboarding@resend.dev>'),
+
+  // Public base URL used in emails and certificate QR links.
+  PUBLIC_APP_URL: optionalString(z.string().url()),
+  CERTIFICATE_VERIFY_BASE_URL: optionalString(z.string().url()),
+  // Path to the KYAU logo embedded in generated certificates. Defaults to the
+  // repository-root asset at render time when unset.
+  CERTIFICATE_LOGO_PATH: optionalString(z.string()),
 });
 
 function parseCorsOrigins(value) {
@@ -66,6 +86,23 @@ export function loadEnv(source = process.env) {
   }
 
   const env = parsed.data;
+
+  // Fail fast in production. Without these the process would start happily and
+  // then return 500 on the first login/payment instead of surfacing the
+  // misconfiguration at deploy time.
+  if (env.NODE_ENV === 'production') {
+    const missing = [];
+    if (!env.DATABASE_URL) missing.push('DATABASE_URL');
+    if (!env.JWT_ACCESS_SECRET) missing.push('JWT_ACCESS_SECRET');
+    if (!env.CLOUDINARY_CLOUD_NAME || !env.CLOUDINARY_API_KEY || !env.CLOUDINARY_API_SECRET) {
+      missing.push('CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET');
+    }
+    if (missing.length > 0) {
+      throw new Error(
+        `Missing required environment variable(s) in production: ${missing.join(', ')}`,
+      );
+    }
+  }
 
   return {
     ...env,

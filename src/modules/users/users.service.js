@@ -8,7 +8,7 @@ import {
 } from '../../utils/app-error.js';
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
 import { hashPassword } from '../../utils/password.js';
-import { generateOpaqueToken } from '../../utils/crypto.js';
+import { generateOpaqueToken, hashToken } from '../../utils/crypto.js';
 import { ROLE_DEFINITIONS } from '../access-control/permissions.constants.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
 
@@ -368,6 +368,35 @@ export async function listUserRoles(principal, id) {
     select: { role: { select: { id: true, name: true, scopeType: true } }, departmentId: true },
   });
   return roles.map((ur) => ({ ...ur.role, departmentId: ur.departmentId }));
+}
+
+/**
+ * Issue an admin-generated password-reset token (D-3 workaround).
+ *
+ * No email/SMS provider is configured, so an authorized administrator generates
+ * a single-use token (valid for 1 hour) and delivers it out of band. The raw
+ * token is returned exactly once; only its hash is stored.
+ */
+export async function createPasswordReset(principal, id, { ip } = {}) {
+  const prisma = getPrisma();
+  const user = await prisma.user.findUnique({ where: { id }, select: PUBLIC_SELECT });
+  if (!user) throw new NotFoundError('User not found');
+  assertCanAccessUser(principal, user);
+
+  const token = generateOpaqueToken(32);
+  const tokenHash = hashToken(token);
+  const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+
+  return prisma.$transaction(async (tx) => {
+    // Invalidate any earlier unused tokens for this user.
+    await tx.passwordResetToken.updateMany({ where: { userId: id, usedAt: null }, data: { usedAt: new Date() } });
+    await tx.passwordResetToken.create({ data: { userId: id, tokenHash, expiresAt } });
+    await recordAudit(
+      { actorId: principal.userId, action: 'user.password_reset.issue', targetType: 'user', targetId: id, after: { expiresAt }, ip },
+      tx,
+    );
+    return { userId: id, token, expiresAt };
+  });
 }
 
 // Placeholder for the provisioning policy decision (D-1). Exposed so the route

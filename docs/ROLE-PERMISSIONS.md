@@ -10,17 +10,18 @@
 
 ---
 
-## 1. Roles `[CONFIRMED]`
+## 1. Roles `[CONFIRMED — 2026-12-14]`
 
 | Role | Purpose |
 |---|---|
-| **Super Admin** | Full system-level administration; departments, users, global settings, roles, permissions; institution-wide events/reports. |
-| **Department Admin** | Manage users/events/reports within an assigned department. |
-| **Faculty / Event Organizer** | Create/manage events within permitted scope; manage assigned event registrations, payment configuration, schedules, speakers, committees, attendance. |
-| **Student** | Browse eligible events; register; submit payment evidence; view ticket, attendance, certificates. |
-| **Committee Member** | Access only assigned event/committee functions. |
-| **Volunteer** | Access only assigned volunteer tasks and permitted event operations; no broad admin. |
-| **Guest / External Participant** | Optional; public event details + own registration data only. |
+| **Super Admin** (`SUPER_ADMIN`) | Full system-level administration; departments, users, global settings, roles, permissions; institution-wide events/reports. |
+| **Department Admin / HOD** (`DEPT_ADMIN`) | Manage users/events/reports within an assigned department. **Head of Department is a department-scoped `DEPT_ADMIN`**, not a separate role. Holds the first approval stage (`event:hod_approve` / `event:hod_reject`). |
+| **Faculty** (`FACULTY`) | Create/manage events within the department; manage assigned event registrations, payment configuration, schedules, speakers, committees, attendance. `ORGANIZER` is retained as a **legacy alias** with the same event-authoring grants. |
+| **Faculty Staff** (`FACULTY_STAFF`) | Participate and take assigned event duties; **cannot create events by default**. Operational rights come only from `event_assignments`. |
+| **Student** (`STUDENT`) | Browse eligible events; register; submit payment evidence; view ticket, attendance, certificates. |
+| **Committee Member** (`COMMITTEE_MEMBER`) | Access only assigned event/committee functions. |
+| **Volunteer** (`VOLUNTEER`) | Access only assigned volunteer tasks and permitted event operations; no broad admin. |
+| **Guest / External Participant** (`GUEST`) | Optional; public event details + own registration data only. |
 
 ## 2. Scope Dimensions `[CONFIRMED]`
 
@@ -51,7 +52,9 @@ Permissions are `resource:action` keys (`permissions.key` in [ERD.md](ERD.md) §
 | `user` | `read_self`, `update_self`, `read_dept`, `read_any`, `create`, `update`, `deactivate`, `assign_role` |
 | `department` | `read`, `create`, `update`, `deactivate`, `manage_admin` |
 | `category` | `read`, `create`, `update`, `deactivate` |
-| `event` | `create`, `update_draft`, `submit`, `approve`, `reject`, `publish`, `cancel`, `complete`, `archive`, `read_public`, `read_assigned`, `read_dept`, `read_any`, `assign_staff` |
+| `event` | `create`, `update_draft`, `update`, `submit`, `hod_approve`, `hod_reject`, `approve`, `reject`, `publish`, `cancel`, `complete`, `archive`, `read_public`, `read_assigned`, `read_dept`, `read_any`, `assign_staff` |
+| `food` | `read`, `manage` |
+| `volunteer` | `manage` |
 | `registration` | `create_self`, `read_self`, `cancel_self`, `read_assigned`, `read_dept`, `read_participant_data`, `approve`, `reject`, `waitlist`, `export` |
 | `payment` | `submit_self`, `read_self`, `read_assigned`, `configure`, `verify`, `request_resubmission`, `add_note`, `record_refund`, `read_proof` |
 | `attendance` | `checkin`, `manual_checkin`, `correct`, `read_assigned` |
@@ -71,6 +74,24 @@ silently introduced:
 |---|---|---|
 | `event:update` | E-07 (update published), E-08 (registration window), E-15 (sessions/speakers) are distinct from editing a draft. | — |
 | `payment:reject` | PV-02 (reject payment) is distinct from verify/resubmission. | — |
+
+### 3.2 Venue / room-allocation keys `[PROPOSED, implemented]`
+
+Added for the room-booking workflow (see [VENUES.md](VENUES.md)):
+
+| Key | Granted to | Why |
+|---|---|---|
+| `venue:read` | every role (incl. Student/Guest), ORGANIZER assignment | both clients need the venue picker; reading a room's name/booking state is not sensitive |
+| `venue:request` | **DEPT_ADMIN** (department scope) | the "only a Head of Department may request" rule |
+| `venue:cancel` | DEPT_ADMIN (department scope) | withdraw a department's request |
+| `venue:read_allocations` | DEPT_ADMIN, ORGANIZER assignment | see an event's / department's requests |
+| `venue:manage` | SUPER_ADMIN (`*`, global) | add / edit / deactivate rooms manually |
+| `venue:approve` | SUPER_ADMIN (global) only | accept or reject a room request |
+
+Because `venue:request` is held by `DEPT_ADMIN` at **department** scope, a
+department head can request only for events whose department they administer. An
+assigned ORGANIZER does **not** receive `venue:request` — the room request is the
+Head's authority, not the operational organizer's.
 
 **Implementation note:** the centralized catalog lives in
 `src/modules/access-control/permissions.constants.js`; role/assignment grants
@@ -120,9 +141,10 @@ Legend inside tables: **✅** allowed · **—** denied · **?** `[OPEN]`, denie
 |---|---|---|---|---|---|---|
 | E-01 | Create draft event | Super Admin; Dept Admin (own dept); Organizer (own dept) | Global / Department | — | Yes | Department from caller's scope, never client-supplied. Category ∈ six. Valid date windows. Organizer create-rights within department `[OPEN — see D-20]`. |
 | E-02 | Edit own draft | Super Admin; Dept Admin (own dept); Organizer (creator **or** assigned) | Department / Event | Req | Yes | Only while `DRAFT`/`REJECTED`. Service re-checks `event.department_id` or assignment. |
-| E-03 | Submit for approval | Super Admin; Dept Admin (own dept); Organizer (creator/assigned) | Department / Event | Req | Yes | Event must be complete; sets `SUBMITTED`; writes status history. |
-| E-04 | Approve event | Super Admin; Dept Admin (own dept) `[OPEN D-5]` | Global / Department | — | Yes | Cannot approve own event `[OPEN — see D-21]`. Approver role unresolved (D-5/D-G). |
-| E-05 | Reject event | Super Admin; Dept Admin (own dept) `[OPEN D-5]` | Global / Department | — | Yes | Reason required; sets `REJECTED`. |
+| E-03 | Submit for approval | Super Admin; Dept Admin/HOD (own dept); Faculty/Organizer (creator/assigned) | Department / Event | Req | Yes | Target by creator authority: Super Admin → `APPROVED`; HOD → `PENDING_SUPER_ADMIN_APPROVAL`; Faculty → `PENDING_HOD_APPROVAL`. Writes status history. |
+| E-04 | HOD first-stage approve | Dept Admin/HOD (own dept) | Department | — | Yes | `event:hod_approve`; actor ≠ creator; `PENDING_HOD_APPROVAL → PENDING_SUPER_ADMIN_APPROVAL`. |
+| E-04b | Final approve | Super Admin | Global | — | Yes | `event:approve`; actor ≠ creator; `PENDING_SUPER_ADMIN_APPROVAL → APPROVED`. |
+| E-05 | HOD / final reject | Dept Admin/HOD (own dept) for the HOD stage; Super Admin for the final stage | Department / Global | — | Yes | `event:hod_reject` / `event:reject`; actor ≠ creator; reason required; sets `REJECTED`. |
 | E-06 | Publish event | Super Admin; Dept Admin (own dept); Organizer `?` | Global / Department / Event | Req if Organizer | Yes | Must be `APPROVED`; published details validated; Organizer publish-right `[OPEN D-22]`. |
 | E-07 | Update published event | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req if Organizer | Yes | Restrict fields that would invalidate existing registrations (dates/capacity) `[OPEN D-23]`. |
 | E-08 | Close / reopen registration | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req if Organizer | Yes | — |
@@ -131,7 +153,7 @@ Legend inside tables: **✅** allowed · **—** denied · **?** `[OPEN]`, denie
 | E-11 | Archive event | Super Admin; Dept Admin (own dept) | Global / Department | — | Yes | Only from `COMPLETED`/`CANCELLED`. |
 | E-12 | Read public event detail | All (incl. Guest) | Global (public only) | — | — | Only `PUBLISHED` + `visibility = PUBLIC`. No private fields, no proof URLs. |
 | E-13 | Read event detail (assigned/internal) | Super Admin; Dept Admin (own dept); Organizer (assigned); Committee/Volunteer (assigned) | Department / Event | Req for Organizer/Committee/Volunteer | — | Assignment required for Event-scope roles. |
-| E-14 | Assign organizers / verifiers / staff | Super Admin; Dept Admin (own dept); Organizer (assigned) `?` | Department / Event | Req if Organizer | Yes | Organizer may assign only within own event and only roles ≤ own `[OPEN D-24]`. |
+| E-14 | Assign event staff / custom roles | Super Admin; Dept Admin/HOD (own dept); assigned organizer | Department / Event | Req if Organizer | Yes | Requires `event:assign_staff`. Per-event roles: EVENT_ORGANIZER, ATTENDANCE_SCANNER, REGISTRATION_MANAGER, FOOD_MANAGER, FINANCE_MANAGER, CERTIFICATE_MANAGER, VOLUNTEER_COORDINATOR, EVENT_STAFF, or a custom role. A non-Super-Admin may grant only permissions they hold (`permission_escalation`). |
 | E-15 | Manage sessions & speakers | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req if Organizer | Yes | Valid session time ranges; speakers linked to event. |
 | E-16 | Manage announcements | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req if Organizer | Yes | Recipients limited to event participants. |
 

@@ -1,7 +1,7 @@
 # Workflows & State Machines
 
 **Document role:** Behavioral specification for the core flows. **`PROJECT_CONTEXT.md` is the top-level source of truth**; this document elaborates §5 and §10.
-**Status:** Documentation phase. No code implemented; no schema exists yet.
+**Status:** Implemented. The workflows and state machines below match the running code; see `docs/STATE-TRANSITIONS.md` and `docs/HANDOVER.md`.
 
 **Labels:** `[CONFIRMED]` = from `PROJECT_CONTEXT.md` · `[PROPOSED]` = needs approval · `[OPEN]` = unresolved.
 
@@ -197,7 +197,7 @@ Free/paid; fee in BDT; payment deadline; enabled methods (bKash, Nagad, Rocket, 
 
 | Ref | Decision |
 |---|---|
-| D-5 | Which role approves events; mandatory for all departments? |
+| ~~D-5~~ | **Resolved 2026-12-14**: two-stage HOD → Super Admin approval (see §8). |
 | D-6 | Auto-confirm vs organizer-reviewed registration (initial status). |
 | D-7 | Which event types support group registration (MVP individual-only?). |
 | D-8 | Payment methods + receiver numbers configured per event? |
@@ -210,3 +210,33 @@ Free/paid; fee in BDT; payment deadline; enabled methods (bKash, Nagad, Rocket, 
 | D-C | Amount tolerance (exact match vs resubmission for under/over-payment). |
 
 Full list and impact in [DECISIONS.md](DECISIONS.md).
+
+---
+
+## 8. Two-stage event approval (implemented 2026-12-14)
+
+1. A FACULTY or FACULTY_STAFF member creates a `DRAFT` event in their department.
+2. `POST /events/{id}/submit` routes by **creator authority**:
+   - Super Admin → `APPROVED` (bypass);
+   - HOD (`DEPT_ADMIN` for the event's department) → `PENDING_SUPER_ADMIN_APPROVAL`;
+   - Faculty / Organizer → `PENDING_HOD_APPROVAL`.
+3. At `PENDING_HOD_APPROVAL`, the department HOD calls
+   `POST /events/{id}/hod-approve` or `/hod-reject`.
+   - Approval moves the event to `PENDING_SUPER_ADMIN_APPROVAL`.
+   - Rejection requires a reason and sets `REJECTED` (editable + resubmittable).
+4. At `PENDING_SUPER_ADMIN_APPROVAL`, a Super Admin calls
+   `POST /events/{id}/approve` or `/reject`. Approval sets `approved_by/at`.
+5. `POST /events/{id}/publish` requires `APPROVED` and a valid venue/window.
+6. **No self-approval:** any approval action where `actor === createdBy` returns
+   `403 self_approval_forbidden`, including for a Super Admin.
+7. **Immutable history:** every transition appends to `event_status_history`
+   with the actor, from/to status, remarks, `reviewerAuthority`, `stage`, and
+   `decision`.
+8. **Reapproval:** a critical edit (title, category, venue, dates, capacity,
+   audience, visibility) to an `APPROVED`/`PUBLISHED` event created by a
+   non-Super-Admin returns it to the creator-appropriate pending status with
+   `decision: REAPPROVAL_REQUIRED`. Dates/capacity stay locked once registrations
+   exist.
+9. Notifications (approval requested, decision made) are emitted **after commit**
+   and never block the transition. Ticket/certificate emails use the Resend
+   outbox with retries; a delivery failure never rolls back a workflow.

@@ -3,6 +3,7 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { connectDatabase, disconnectDatabase } from './config/prisma.js';
 import { closeRateLimitStore } from './config/rate-limit-store.js';
+import { startEmailWorker, stopEmailWorker } from './modules/email/email.worker.js';
 
 const app = createApp();
 
@@ -24,6 +25,7 @@ async function bootstrap() {
 
   const server = app.listen(env.PORT, () => {
     logger.info({ port: env.PORT, env: env.NODE_ENV }, 'server_started');
+    startEmailWorker();
   });
 
   let shuttingDown = false;
@@ -39,6 +41,7 @@ async function bootstrap() {
     forceTimer.unref();
 
     server.close(async () => {
+      stopEmailWorker();
       await disconnectDatabase();
       await closeRateLimitStore();
       logger.info('server_closed');

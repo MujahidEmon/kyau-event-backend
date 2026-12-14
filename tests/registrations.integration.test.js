@@ -391,14 +391,16 @@ suite('Registrations integration (real DB)', () => {
     expect(history.body.data.map((h) => h.toStatus)).toEqual(['PENDING', 'REJECTED']);
   });
 
-  it('waitlist is unavailable (501) until approved', async () => {
+  it('staff can move a pending registration to the waiting list', async () => {
     const event = await makeEvent();
     const reg = await registerAs(ids.s1, event.id);
+
     const staffToken = await helpers.token(ids.deptAdmin);
     const res = await request(app)
       .post(`/api/v1/registrations/${reg.body.data.id}/waitlist`)
       .set('Authorization', `Bearer ${staffToken}`);
-    expect(res.status).toBe(501);
+    expect(res.status).toBe(200);
+    expect(res.body.data.status).toBe('WAITLISTED');
   });
 
   it('listing event registrations is scoped (staff allowed, student denied)', async () => {

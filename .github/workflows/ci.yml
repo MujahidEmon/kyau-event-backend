@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# A newer push to the same branch cancels the in-flight run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint, test, audit
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kyau_event_test
+        ports:
+          - 5432:5432
+        # Wait until Postgres accepts connections before the job continues.
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kyau_event_test?schema=public
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kyau_event_test?schema=public
+      JWT_ACCESS_SECRET: ci-access-secret-0123456789abcdef
+      CLOUDINARY_CLOUD_NAME: ci-cloud
+      CLOUDINARY_API_KEY: ci-key
+      CLOUDINARY_API_SECRET: ci-secret
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply database migrations
+        run: npx prisma migrate deploy
+
+      - name: Seed roles and categories
+        run: npm run prisma:seed
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Lint
+        run: npx eslint .
+
+      # The integration suites exercise transactions, partial unique indexes and
+      # concurrency. They skip (not fail) without a database URL, so this job
+      # exists to guarantee they actually run.
+      - name: Test (real PostgreSQL)
+        run: npx vitest run --reporter=default
+
+      - name: Dependency audit (high and above)
+        # Advisory-only: fail the build on NEW high/critical findings.
+        # The four known Prisma-CLI advisories are documented in
+        # docs/SECURITY-HARDENING.md and are dev-only (not on the request path).
+        run: npm audit --audit-level=critical

@@ -39,8 +39,9 @@ export async function reject(req, res) {
   return success(res, { message: 'Registration rejected', data: registration });
 }
 
-export async function waitlist(_req, _res) {
-  return service.waitlistNotApproved();
+export async function waitlist(req, res) {
+  const registration = await service.waitlistRegistration(req.principal, req.validated.params.id, { ip: req.ip });
+  return success(res, { message: 'Registration waitlisted', data: registration });
 }
 
 export async function cancel(req, res) {
