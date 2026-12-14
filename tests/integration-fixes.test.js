@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { waitForNotificationCount } from './helpers/wait.js';
 
 // Regression tests for the integration-review fixes (Prompt 22).
 const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || '';
@@ -152,6 +153,7 @@ suite('Integration-review fixes', () => {
     const orgToken = await helpers.token(ids.org);
     await request(app).post(`/api/v1/events/${ev.id}/cancel`).set(auth(orgToken)).send({ reason: 'cancelled' });
 
+    await waitForNotificationCount(prisma, ids.stu, before);
     const after = await prisma.notification.count({ where: { userId: ids.stu } });
     expect(after).toBeGreaterThan(before);
     const note = await prisma.notification.findFirst({ where: { userId: ids.stu }, orderBy: { createdAt: 'desc' } });
@@ -223,6 +225,9 @@ suite('Integration-review fixes', () => {
     if (cancel.status !== 200) console.log('CANCEL BODY:', JSON.stringify(cancel.body));
     expect(cancel.status).toBe(200);
 
+    // Notification delivery is fire-and-forget after the commit, so wait for it
+    // instead of assuming it has landed by the time the HTTP response returns.
+    await waitForNotificationCount(prisma, ids.ver, notesBefore);
     const notesAfter = await prisma.notification.count({ where: { userId: ids.ver } });
     expect(notesAfter).toBeGreaterThan(notesBefore);
 

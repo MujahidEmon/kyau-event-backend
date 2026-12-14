@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { waitForCondition, waitForNotificationCount } from './helpers/wait.js';
 
 const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || '';
 const suite = dbUrl ? describe : describe.skip;
@@ -125,7 +126,10 @@ suite('Notifications integration (real DB)', () => {
     const approve = await request(app).post(`/api/v1/registrations/${regA.id}/approve`).set(auth(orgToken));
     expect(approve.status).toBe(200);
 
-    // Notification was written after commit.
+    // Notification is written after commit; wait for eventual delivery.
+    await waitForCondition(
+      async () => (await prisma.notification.count({ where: { userId: ids.studentA } })) >= 1,
+    );
     const notes = await prisma.notification.findMany({ where: { userId: ids.studentA } });
     expect(notes.length).toBeGreaterThanOrEqual(1);
     expect(notes[0].type).toBe('REGISTRATION_STATUS');
@@ -215,6 +219,7 @@ suite('Notifications integration (real DB)', () => {
     const verify = await request(app).post(`/api/v1/payment-submissions/${sub.body.data.id}/verify`).set(auth(verToken)).send({});
     expect(verify.status).toBe(200);
 
+    await waitForNotificationCount(prisma, ids.studentB, before);
     const after = await prisma.notification.findMany({ where: { userId: ids.studentB } });
     expect(after.length).toBeGreaterThan(before);
     expect(after.some((n) => n.type === 'PAYMENT_STATUS')).toBe(true);
@@ -236,6 +241,7 @@ suite('Notifications integration (real DB)', () => {
     expect(res.status).toBe(201);
     expect(res.body.data.notified).toBeGreaterThanOrEqual(1);
 
+    await waitForNotificationCount(prisma, ids.studentA, countBefore);
     const notes = await prisma.notification.findMany({ where: { userId: ids.studentA } });
     expect(notes.length).toBeGreaterThan(countBefore);
     expect(notes.some((n) => n.type === 'EVENT_ANNOUNCEMENT')).toBe(true);
