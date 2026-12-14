@@ -48,12 +48,22 @@ export function createApp() {
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: true }));
 
+  // Health/readiness probes and the API docs must never consume the global
+  // budget. In development, keep a much higher ceiling so the dashboard's
+  // polling cannot lock the local client out (tests use their own limiters).
+  const isProbeOrDocs = (req) =>
+    req.path === '/api/v1/health' ||
+    req.path === '/api/v1/health/ready' ||
+    req.path === '/api/v1/openapi.json' ||
+    req.path.startsWith('/api/v1/docs');
+
   app.use(
     rateLimit({
       windowMs: env.rateLimit.windowMs,
-      max: env.rateLimit.max,
+      max: env.isProduction ? env.rateLimit.max : Math.max(env.rateLimit.max, 5000),
       standardHeaders: 'draft-7',
       legacyHeaders: false,
+      skip: isProbeOrDocs,
       handler: (req, res) => {
         res.status(429).json({
           success: false,

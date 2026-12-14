@@ -71,7 +71,9 @@ export function validateUpload({ mimetype, originalname, size }) {
 export async function storePrivate(ownerUserId, purpose, buffer, { mimetype, originalname } = {}) {
   const { size } = validateUpload({ mimetype, originalname, size: buffer?.length });
 
-  if (isCloudinaryConfigured()) {
+  // Tests must never depend on an external provider. Even if Cloudinary env
+  // values are present (as they are in CI), use the local private fallback.
+  if (!env.isTest && isCloudinaryConfigured()) {
     const cloudinary = await getCloudinary();
     const uploaded = await new Promise((resolve, reject) => {
       const stream = cloudinary.uploader.upload_stream(

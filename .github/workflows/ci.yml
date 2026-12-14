@@ -37,9 +37,8 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kyau_event_test?schema=public
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/kyau_event_test?schema=public
       JWT_ACCESS_SECRET: ci-access-secret-0123456789abcdef
-      CLOUDINARY_CLOUD_NAME: ci-cloud
-      CLOUDINARY_API_KEY: ci-key
-      CLOUDINARY_API_SECRET: ci-secret
+      # Cloudinary is intentionally unset: tests use the local private-file
+      # fallback and must never call an external provider.
 
     steps:
       - name: Checkout
