@@ -334,7 +334,7 @@ Include before/after screenshots in the report.
 | API base | `/api/v1` |
 | Response envelope | `{ success, message, data, meta }` |
 | Error envelope | `{ success: false, message, code, errors? }` |
-| CI | lint → migrate deploy → seed → generate → vitest → `npm audit --audit-level=critical` |
+| CI | lint → migrate deploy → seed → generate → vitest → `node scripts/audit-gate.mjs` |
 | Test DB | `TEST_DATABASE_URL` or `DATABASE_URL`; integration suites skip without one |
 | Docs to update | HANDOVER, DECISIONS, CHANGELOG (notable), plus the specific contract/ERD doc |
 | Never commit | `.env`, secrets, uploads, logs, `node_modules`, build output, unrelated untracked files |

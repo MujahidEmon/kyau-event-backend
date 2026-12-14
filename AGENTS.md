@@ -189,7 +189,7 @@ container, in-flight runs cancelled per ref:
 | 4 | `npx prisma generate` | same |
 | 5 | `npx eslint .` | `npm run lint` |
 | 6 | `npx vitest run` | `npm test` / `./scripts/test-with-db.ps1` |
-| 7 | `npm audit --audit-level=critical` | `npm audit` |
+| 7 | `node scripts/audit-gate.mjs` | `node scripts/audit-gate.mjs` |
 
 Reproduce this locally before pushing. If a step cannot run here, say so explicitly —
 **a green unit run is not a green full run.**

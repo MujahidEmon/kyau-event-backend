@@ -71,8 +71,8 @@ jobs:
       - name: Test (real PostgreSQL)
         run: npx vitest run --reporter=default
 
-      - name: Dependency audit (high and above)
-        # Advisory-only: fail the build on NEW high/critical findings.
-        # The four known Prisma-CLI advisories are documented in
-        # docs/SECURITY-HARDENING.md and are dev-only (not on the request path).
-        run: npm audit --audit-level=critical
+      - name: Dependency audit (critical only)
+        # Deterministic gate: parse the JSON report and fail only on critical
+        # findings. The known high advisories are in the dev-only Prisma CLI
+        # chain and are tracked in docs/SECURITY-HARDENING.md.
+        run: node scripts/audit-gate.mjs

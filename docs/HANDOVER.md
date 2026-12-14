@@ -502,7 +502,7 @@ says so via `X-Export-Truncated`.
 | Gap | Impact |
 |---|---|
 | CI | `.github/workflows/ci.yml` runs migrate/seed/lint/test/audit on push and PR. |
-| No automated dependency scanning in CI | Manual `npm audit` only |
+| Dependency audit gate | `scripts/audit-gate.mjs` fails on critical findings in CI; the four high Prisma CLI advisories are dev-only and tracked in `docs/SECURITY-HARDENING.md`. |
 | No tracing/metrics | Only structured logs + request ids |
 | No load testing | Unknown throughput ceiling |
 | No independent penetration test | Self-audited only |

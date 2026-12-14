@@ -83,7 +83,8 @@ These are real and worth stating plainly rather than implying completion:
 4. **Rate limiting is per-process, in-memory.** Behind multiple instances it will
    not aggregate; a shared store (Redis) would be required — intentionally out of
    MVP scope per `PROJECT_CONTEXT.md §6`.
-5. **No automated dependency scanning in CI** (no CI yet).
+5. ~~No automated dependency scanning in CI~~ — CI runs `scripts/audit-gate.mjs`
+   (critical-only gate); the four high Prisma CLI advisories are tracked here.
 6. **No penetration test** by an independent party.
 
 "Industry standard" for a 10-day MVP backend means: deny-by-default authz with
