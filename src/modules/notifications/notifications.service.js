@@ -1,8 +1,11 @@
 import { getPrisma } from '../../config/prisma.js';
+import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
+import { dispatchPush } from './push.service.js';
 
 /**
- * Notification types (in-app). Push/FCM is post-MVP.
+ * Notification types emitted in-app and fanned out via Expo push when the
+ * recipient has registered mobile devices.
  */
 export const NOTIFICATION_TYPES = Object.freeze({
   REGISTRATION_STATUS: 'REGISTRATION_STATUS',
@@ -32,7 +35,7 @@ export async function notify(entries) {
 
   try {
     const prisma = getPrisma();
-    const result = await prisma.notification.createMany({
+    const rows = await prisma.notification.createManyAndReturn({
       data: list.map((e) => ({
         userId: e.userId,
         type: e.type,
@@ -40,8 +43,23 @@ export async function notify(entries) {
         body: e.body,
         data: e.data ?? null,
       })),
+      select: { id: true, userId: true, type: true, title: true, body: true, data: true },
     });
-    return { delivered: result.count };
+
+    if (!env.isTest && rows.length > 0) {
+      dispatchPush(
+        rows.map((row) => ({
+          userId: row.userId,
+          type: row.type,
+          title: row.title,
+          body: row.body,
+          data: row.data,
+          notificationId: row.id,
+        })),
+      ).catch((err) => logger.warn({ err }, 'push_dispatch_failed'));
+    }
+
+    return { delivered: rows.length };
   } catch (err) {
     // Never propagate: notification delivery is non-critical.
     logger.warn({ err }, 'notification_delivery_failed');

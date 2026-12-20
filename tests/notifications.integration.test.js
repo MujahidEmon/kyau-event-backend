@@ -30,6 +30,7 @@ async function cleanup() {
     await prisma.eventPaymentConfig.deleteMany({ where: { eventId: { in: eventIds } } });
   }
   await prisma.notification.deleteMany({ where: { user: { email: { startsWith: 'nt-' } } } });
+  await prisma.pushToken.deleteMany({ where: { user: { email: { startsWith: 'nt-' } } } });
   await prisma.event.deleteMany({ where: { title: { startsWith: 'NT Test' } } });
   await prisma.user.deleteMany({ where: { email: { startsWith: 'nt-' } } });
   await prisma.department.deleteMany({ where: { code: { in: ['NTD1'] } } });
@@ -290,5 +291,70 @@ suite('Notifications integration (real DB)', () => {
     expect(approve.status).toBe(200);
     // Free + payment WAIVED → the approval cascades to CONFIRMED.
     expect(['APPROVED', 'CONFIRMED']).toContain(approve.body.data.status);
+  });
+});
+
+suite('Push token registration integration (real DB)', () => {
+  it('registers, reassigns, scopes and removes Expo push tokens', async () => {
+    const tokenValue = 'ExponentPushToken[nt-test-device-token]';
+    const aToken = await helpers.token(ids.studentA);
+    const bToken = await helpers.token(ids.studentB);
+
+    const register = await request(app)
+      .post('/api/v1/notifications/push-tokens')
+      .set(auth(aToken))
+      .send({ token: tokenValue, platform: 'ANDROID', deviceId: 'nt-device-1', appVersion: '1.0.0' });
+    expect(register.status).toBe(200);
+    expect(register.body.data).toMatchObject({ token: tokenValue, platform: 'ANDROID', deviceId: 'nt-device-1' });
+
+    const stored = await prisma.pushToken.findUnique({ where: { token: tokenValue } });
+    expect(stored.userId).toBe(ids.studentA);
+
+    // Re-registering the same token from another account reassigns ownership.
+    const reassign = await request(app)
+      .post('/api/v1/notifications/push-tokens')
+      .set(auth(bToken))
+      .send({ token: tokenValue, platform: 'IOS' });
+    expect(reassign.status).toBe(200);
+    expect(await prisma.pushToken.findUnique({ where: { token: tokenValue } })).toMatchObject({
+      userId: ids.studentB,
+      platform: 'IOS',
+      deviceId: null,
+    });
+
+    // Another user cannot delete the token.
+    const denied = await request(app)
+      .delete('/api/v1/notifications/push-tokens')
+      .set(auth(aToken))
+      .send({ token: tokenValue });
+    expect(denied.status).toBe(204);
+    expect(await prisma.pushToken.findUnique({ where: { token: tokenValue } })).toBeTruthy();
+
+    const removed = await request(app)
+      .delete('/api/v1/notifications/push-tokens')
+      .set(auth(bToken))
+      .send({ token: tokenValue });
+    expect(removed.status).toBe(204);
+    expect(await prisma.pushToken.findUnique({ where: { token: tokenValue } })).toBeNull();
+  });
+
+  it('rejects malformed push tokens and unauthenticated requests', async () => {
+    const aToken = await helpers.token(ids.studentA);
+    const bad = await request(app)
+      .post('/api/v1/notifications/push-tokens')
+      .set(auth(aToken))
+      .send({ token: 'not-a-real-token', platform: 'ANDROID' });
+    expect(bad.status).toBe(400);
+
+    const badPlatform = await request(app)
+      .post('/api/v1/notifications/push-tokens')
+      .set(auth(aToken))
+      .send({ token: 'ExponentPushToken[valid-looking]', platform: 'WINDOWS' });
+    expect(badPlatform.status).toBe(400);
+
+    const unauth = await request(app)
+      .post('/api/v1/notifications/push-tokens')
+      .send({ token: 'ExponentPushToken[valid-looking]', platform: 'ANDROID' });
+    expect(unauth.status).toBe(401);
   });
 });

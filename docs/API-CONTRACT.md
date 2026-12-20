@@ -878,15 +878,22 @@ require new tables and were explicitly deferred by `PROJECT_CONTEXT.md` §11.2.
 
 ### 12.0 Implementation notes (Prompt 20 — implemented)
 
-In-app notifications only. **Push/FCM is post-MVP.**
+In-app notifications + Expo push fan-out. `notify()` writes rows with
+`createManyAndReturn` and, outside tests, fire-and-forgets `dispatchPush()` to
+all registered devices through the Expo Push API (batched 100 at a time,
+optional `EXPO_ACCESS_TOKEN`). Unregistered tokens (`DeviceNotRegistered` /
+`MismatchSenderId`) are deleted automatically. Failures are logged and never
+propagate into business workflows.
 
 | Endpoint | Status | Notes |
 |---|---|---|
 | `GET /notifications` | implemented | Caller's own only; paginated; filters `read`, `type`; `meta.unread` count. |
 | `PATCH /notifications/{id}/read` | implemented | Owner only; another user's notification → `404` (no disclosure). |
 | `POST /notifications/read-all` | implemented | Marks the caller's unread notifications read. |
+| `POST /notifications/push-tokens` | implemented | Authenticated; upserts `{ token, platform, deviceId?, appVersion? }` for the caller (reassigns a token that changes accounts). |
+| `DELETE /notifications/push-tokens` | implemented | Authenticated; body `{ token }`; removes only the caller's token (204 even if not found). |
 | `GET /events/{id}/announcements` | implemented | Event staff (event scope) or a participant of that event. |
-| `POST /events/{id}/announcements` | implemented | `event:update` scope; notifies **confirmed** registrants in-app. |
+| `POST /events/{id}/announcements` | implemented | `event:update` scope; notifies **confirmed** registrants in-app (and push). |
 
 **Recipient authorization.** Notifications are strictly per-user: the list
 query is filtered by `userId`, and marking another user's notification read
@@ -991,8 +998,10 @@ Upload: `multipart/form-data` with `file` + `purpose`. Validation: MIME + extens
 | NT-01 | `GET /notifications` | List own notifications | Required | self | `200` | 401 |
 | NT-02 | `PATCH /notifications/{id}/read` | Mark read | Required | self | `200` | 403, 404 |
 | NT-03 | `POST /notifications/read-all` | Mark all read | Required | self | `204` | 401 |
+| NT-04 | `POST /notifications/push-tokens` | Register Expo push token | Required | self | `200` | 400, 401 |
+| NT-05 | `DELETE /notifications/push-tokens` | Unregister Expo push token | Required | self | `204` | 400, 401 |
 
-Only the recipient may read/mark their notifications. Pagination `page/limit`; filter `read=true|false`.
+Only the recipient may read/mark their notifications or manage their own push tokens. Pagination `page/limit`; filter `read=true|false`.
 
 ---
 

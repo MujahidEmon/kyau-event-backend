@@ -1,5 +1,6 @@
 import { success, created, noContent } from '../../utils/response.js';
 import * as service from './notifications.read.service.js';
+import * as pushService from './push.service.js';
 
 export async function list(req, res) {
   const { data, meta } = await service.listMine(req.auth.userId, req.validated.query);
@@ -13,6 +14,16 @@ export async function markRead(req, res) {
 
 export async function markAllRead(req, res) {
   await service.markAllRead(req.auth.userId);
+  return noContent(res);
+}
+
+export async function registerPushToken(req, res) {
+  const data = await pushService.registerPushToken(req.auth.userId, req.validated.body);
+  return success(res, { message: 'Push token registered', data });
+}
+
+export async function unregisterPushToken(req, res) {
+  await pushService.unregisterPushToken(req.auth.userId, req.validated.body.token);
   return noContent(res);
 }
 

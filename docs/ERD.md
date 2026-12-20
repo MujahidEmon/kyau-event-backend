@@ -596,6 +596,21 @@ Seat allocation / group membership intentionally deferred to post-MVP `[CONFIRME
 
 Index `(user_id, read_at)`.
 
+#### `push_tokens` `[CONFIRMED — Expo push]`
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| id | uuid | PK | |
+| user_id | uuid | FK → users, cascade delete | Device owner |
+| token | text | unique, not null | `ExponentPushToken[...]` |
+| platform | enum `PushPlatform` | `ANDROID` \| `IOS` | |
+| device_id | text | nullable | Optional device identifier |
+| app_version | text | nullable | Optional app version |
+| last_seen_at | timestamptz | not null | Updated on each registration |
+| created_at | timestamptz | not null | |
+| updated_at | timestamptz | not null | |
+
+Index `(user_id)`; unique `(token)`. Tokens are reassigned if a device changes account.
+
 #### `announcements` `[CONFIRMED]`
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
@@ -787,7 +802,6 @@ The two are linked only by a confirmation rule evaluated in one place: registrat
 | `feedback_questions` | Question + type + order |
 | `feedback_responses` | Responses (optionally anonymous) |
 | `tour_group_members` | Seat/group allocation (advanced logistics) |
-| `push_tokens` | FCM device tokens (post-MVP push) |
 
 Only add post-MVP entities when their feature is approved `[CONFIRMED §11.2]`.
 
@@ -833,8 +847,8 @@ These must be resolved before the schema is implemented. Cross-referenced to [DE
 The schema in `prisma/schema.prisma` implements this ERD. Where Prisma/PostgreSQL forced or a choice was made, it is recorded here. **No business rule was changed.**
 
 ### 13.1 Table/enum parity
-- All **38 MVP tables** in §2 are implemented as Prisma models; post-MVP entities (`certificates`, `feedback`, `tour_group_members`, `push_tokens`) are **not** present.
-- All **18 enums** in §6 are implemented with the exact values listed.
+- All **38 MVP tables** in §2 are implemented as Prisma models; `certificates`, `feedback_*`, and `push_tokens` are also implemented (see §14 and the `20261220120000_push_tokens` migration). Only `tour_group_members` remains post-MVP/not modelled.
+- All **18 enums** in §6 are implemented with the exact values listed; `PushPlatform` was added for mobile push tokens.
 
 ### 13.2 Deviations from the ERD (structural)
 
@@ -864,7 +878,7 @@ Because the Prisma schema DSL cannot express them, these are applied in the init
 | Item | Blocked by | Effect on schema |
 |---|---|---|
 | Duplicate-payment-reference unique index | **D-A resolved** | Global partial unique index `payment_reference_unique` on `(method, reference_normalized)` where `status <> 'REJECTED'`. |
-| `tour_group_members`, `push_tokens` | Post-MVP (§11.2) | Not modelled. (`certificates` and `feedback_*` are implemented — see §14.) |
+| `tour_group_members` | Post-MVP (§11.2) | Not modelled. (`certificates`, `feedback_*`, and `push_tokens` are implemented — see §14 and `20261220120000_push_tokens`.) |
 | Session-level attendance (`attendance_records.session_id`) | **D-12** | Not modelled (event-wide attendance only). |
 | Waiting-list capacity semantics | **D-B** | `WAITLISTED` status exists; whether it consumes `registered_count` is a service-layer rule, not a schema change. |
 

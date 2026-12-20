@@ -862,6 +862,47 @@ export const openapiSpec = {
     '/notifications/read-all': {
       post: { tags: ['Notifications'], summary: 'Mark all as read', security: [bearerAuth], responses: { ...responses.noContent() } },
     },
+    '/notifications/push-tokens': {
+      post: {
+        tags: ['Notifications'], summary: 'Register an Expo push token', security: [bearerAuth],
+        description: 'Upserts the Expo push token for the authenticated user. If the token belongs to another user it is reassigned to the caller; deviceId/appVersion are optional metadata.',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['token', 'platform'],
+                properties: {
+                  token: { type: 'string', example: 'ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]' },
+                  platform: { type: 'string', enum: ['ANDROID', 'IOS'] },
+                  deviceId: { type: 'string' },
+                  appVersion: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        responses: { ...responses.ok({ type: 'object' }), ...responses.badRequest() },
+      },
+      delete: {
+        tags: ['Notifications'], summary: 'Unregister an Expo push token', security: [bearerAuth],
+        description: 'Deletes the token only if it belongs to the caller. Another user\'s token is silently ignored (204).',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['token'],
+                properties: { token: { type: 'string' } },
+              },
+            },
+          },
+        },
+        responses: { ...responses.noContent(), ...responses.badRequest() },
+      },
+    },
     '/notifications/{id}/read': {
       parameters: [idParam()],
       patch: { tags: ['Notifications'], summary: 'Mark one as read', security: [bearerAuth], description: 'Another user\'s notification returns 404.', responses: { ...responses.ok({ type: 'object' }), ...responses.notFound() } },

@@ -464,7 +464,7 @@ says so via `X-Export-Truncated`.
 | Attendance | QR check-in (atomic), manual fallback, corrections, event-scoped staff |
 | Committees | committees, members, leads, tasks, least-privilege field control |
 | Tours | destination, itinerary, consent flag, single supervisor, groups/vehicles — reusing event registration/payment |
-| Notifications | in-app notifications + approval/submission/decision/certificate/assignment types; emitted after commit, never blocking correctness |
+| Notifications | in-app notifications + approval/submission/decision/certificate/assignment types; emitted after commit, never blocking correctness; Expo push fan-out to registered mobile devices via `POST/DELETE /notifications/push-tokens` (`push_tokens`) |
 | Role catalog | `GET /roles` returns role ids/scopes so Super Admin can grant Admin, HOD, Faculty and Student roles from the web console. |
 | Email delivery | Resend outbox (`email_outbox`) with retry/backoff, delivery status, dedupe, ticket QR and certificate-issued emails; `SKIPPED` + logged when no API key |
 | Reports | event registration/payment/attendance/committee summaries, participant list, CSV export; **department and institution roll-ups** |
@@ -482,7 +482,7 @@ says so via `X-Export-Truncated`.
 | Area | Limitation |
 |---|---|
 | Tours | **Single** supervisor only (schema has one pair of columns). Multiple supervisors is post-MVP. No per-participant group membership or **seat allocation** (§11.2). |
-| Notifications | **No push/FCM.** No admin cross-user read endpoint. Email requires a verified Resend domain. |
+| Notifications | Push uses Expo Push Service (FCM/APNs credentials required in EAS for production store builds). No admin cross-user read endpoint. |
 | Feedback | Anonymous submissions are not offered (product approval pending); text answers are counted, not exposed verbatim in the summary. |
 | Certificates | Eligibility uses event-wide binary attendance; no per-session attendance. PDFs are generated on demand (not stored). |
 | Committee tasks | No attachments, no task history, no notifications on assignment. |
@@ -496,7 +496,6 @@ says so via `X-Export-Truncated`.
 |---|---|
 | Email-based password reset | `POST /auth/password/forgot` returns `501` (D-3: no provider). Use the admin-issued reset flow instead. |
 | Session-level attendance | Not modelled (D-12: event-wide only). |
-| Push notifications | In-app only; no FCM. |
 
 ### 8.4 Operational gaps
 

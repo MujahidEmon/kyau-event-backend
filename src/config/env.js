@@ -79,6 +79,11 @@ const envSchema = z.object({
   SMTP_PASS: optionalString(z.string()),
   SMTP_FROM: optionalString(z.string()),
 
+  // Expo push notifications. Optional access token for higher Expo Push API
+  // rate limits; the endpoint override is primarily for tests/local mocks.
+  EXPO_ACCESS_TOKEN: optionalString(z.string().min(8)),
+  EXPO_PUSH_URL: optionalString(z.string().url()),
+
   // Public base URL used in emails and certificate QR links.
   PUBLIC_APP_URL: optionalString(z.string().url()),
   CERTIFICATE_VERIFY_BASE_URL: optionalString(z.string().url()),

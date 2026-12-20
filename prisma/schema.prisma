@@ -205,6 +205,12 @@ enum EmailStatus {
   SKIPPED
 }
 
+// Mobile device platform for Expo push tokens.
+enum PushPlatform {
+  ANDROID
+  IOS
+}
+
 // ---------------------------------------------------------------------------
 // Identity, roles, departments, assignments (ERD §2.1)
 // ---------------------------------------------------------------------------
@@ -264,6 +270,7 @@ model User {
   attendanceCorrections    AttendanceCorrection[]
   mediaAssets              MediaAsset[]
   notifications            Notification[]
+  pushTokens               PushToken[]
   announcements            Announcement[]
   auditLogs                AuditLog[]
   idempotencyRecords       IdempotencyRecord[]
@@ -1081,6 +1088,25 @@ model Notification {
 
   @@index([userId, readAt])
   @@map("notifications")
+}
+
+// Expo push tokens registered by the mobile app. One user can have multiple
+// devices; a token is unique and is reassigned if a device changes account.
+model PushToken {
+  id         String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String       @map("user_id") @db.Uuid
+  token      String       @unique
+  platform   PushPlatform
+  deviceId   String?      @map("device_id")
+  appVersion String?      @map("app_version")
+  lastSeenAt DateTime     @default(now()) @map("last_seen_at") @db.Timestamptz
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt  DateTime     @updatedAt @map("updated_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("push_tokens")
 }
 
 model Announcement {

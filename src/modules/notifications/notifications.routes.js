@@ -5,6 +5,8 @@ import { validate } from '../../middlewares/validate.js';
 import {
   listNotificationsQuerySchema,
   notificationIdParamsSchema,
+  registerPushTokenSchema,
+  unregisterPushTokenSchema,
   eventIdParamsSchema,
   createAnnouncementSchema,
 } from './notifications.validation.js';
@@ -16,6 +18,16 @@ notificationsRouter.use(authenticate());
 
 notificationsRouter.get('/', validate({ query: listNotificationsQuerySchema }), controller.list);
 notificationsRouter.post('/read-all', controller.markAllRead);
+notificationsRouter.post(
+  '/push-tokens',
+  validate({ body: registerPushTokenSchema }),
+  controller.registerPushToken,
+);
+notificationsRouter.delete(
+  '/push-tokens',
+  validate({ body: unregisterPushTokenSchema }),
+  controller.unregisterPushToken,
+);
 notificationsRouter.patch('/:id/read', validate({ params: notificationIdParamsSchema }), controller.markRead);
 
 // Event announcements. Mounted under /events.
