@@ -12,6 +12,7 @@ export const NOTIFICATION_TYPES = Object.freeze({
   EVENT_APPROVAL_REQUEST: 'EVENT_APPROVAL_REQUEST',
   EVENT_APPROVAL_DECISION: 'EVENT_APPROVAL_DECISION',
   CERTIFICATE_ISSUED: 'CERTIFICATE_ISSUED',
+  EVENT_ASSIGNMENT: 'EVENT_ASSIGNMENT',
 });
 
 /**
@@ -137,4 +138,24 @@ export function notifyCertificateIssued(userId, { eventId, eventTitle, certifica
     `Your certificate for "${eventTitle}" is available.`,
     { eventId, certificateId },
   );
+}
+
+export function notifyEventAssignment(userId, { eventId, eventTitle, roleLabel, action = 'ASSIGNED' }) {
+  const title =
+    action === 'REMOVED'
+      ? 'Event role removed'
+      : action === 'UPDATED'
+        ? 'Event role updated'
+        : 'New event role assigned';
+  const body =
+    action === 'REMOVED'
+      ? `Your role "${roleLabel}" on "${eventTitle}" was removed.`
+      : action === 'UPDATED'
+        ? `Your role on "${eventTitle}" is now "${roleLabel}".`
+        : `You were assigned as "${roleLabel}" for "${eventTitle}". Open the event to see your tasks.`;
+  return notifyOne(userId, NOTIFICATION_TYPES.EVENT_ASSIGNMENT, title, body, {
+    eventId,
+    roleLabel,
+    action,
+  });
 }

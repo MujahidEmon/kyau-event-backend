@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { registerRoutes } from './registry.js';
 import { healthRouter } from './health.routes.js';
 import { authRouter } from '../modules/auth/auth.routes.js';
-import { usersRouter } from '../modules/users/users.routes.js';
+import { usersRouter, rolesRouter } from '../modules/users/users.routes.js';
 import { departmentsRouter } from '../modules/departments/departments.routes.js';
 import { eventsRouter } from '../modules/events/events.routes.js';
 import { eventSessionsRouter } from '../modules/events/sessions.routes.js';
@@ -16,7 +16,7 @@ import {
   paymentSubmissionsRouter,
 } from '../modules/payments/payments.routes.js';
 import { mediaRouter } from '../modules/media/media.routes.js';
-import { paymentReviewRouter, registrationRefundRouter } from '../modules/payments/payments.review.routes.js';
+import { paymentReviewRouter } from '../modules/payments/payments.review.routes.js';
 import { registrationTicketRouter, ticketsRouter } from '../modules/attendance/tickets.routes.js';
 import { eventAttendanceRouter, attendanceRouter } from '../modules/attendance/attendance.routes.js';
 import { eventCommitteesRouter, committeesRouter, tasksRouter } from '../modules/committees/committees.routes.js';
@@ -42,6 +42,7 @@ export const apiRouter = Router();
 apiRouter.use(healthRouter);
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/users', usersRouter);
+apiRouter.use('/roles', rolesRouter);
 apiRouter.use('/departments', departmentsRouter);
 apiRouter.use('/event-categories', eventCategoriesRouter);
 // eventsRouter first: it owns the bare `/events/:id` routes. The registration
@@ -64,7 +65,6 @@ apiRouter.use('/venues', venuesRouter);
 apiRouter.use('/venue-allocations', venueAllocationsRouter);
 apiRouter.use('/registrations', registrationsRouter);
 apiRouter.use('/registrations', registrationPaymentsRouter);
-apiRouter.use('/registrations', registrationRefundRouter);
 apiRouter.use('/registrations', registrationTicketRouter);
 apiRouter.use('/registrations', registrationCertificatesRouter);
 apiRouter.use('/payment-configs', paymentConfigRouter);
@@ -86,6 +86,7 @@ for (const [basePath, router] of [
   ['/api/v1', healthRouter],
   ['/api/v1/auth', authRouter],
   ['/api/v1/users', usersRouter],
+  ['/api/v1/roles', rolesRouter],
   ['/api/v1/departments', departmentsRouter],
   ['/api/v1/event-categories', eventCategoriesRouter],
   ['/api/v1/events', eventsRouter],
@@ -106,7 +107,6 @@ for (const [basePath, router] of [
   ['/api/v1/venue-allocations', venueAllocationsRouter],
   ['/api/v1/registrations', registrationsRouter],
   ['/api/v1/registrations', registrationPaymentsRouter],
-  ['/api/v1/registrations', registrationRefundRouter],
   ['/api/v1/registrations', registrationTicketRouter],
   ['/api/v1/registrations', registrationCertificatesRouter],
   ['/api/v1/payment-configs', paymentConfigRouter],

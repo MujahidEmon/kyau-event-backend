@@ -5,6 +5,7 @@ import { canPaymentTransition, DECISION_ACTION } from './payments.review.constan
 import { isConfirmationSatisfied } from '../registrations/registrations.constants.js';
 import { issueTicket } from '../attendance/tickets.service.js';
 import { notifyPaymentStatus } from '../notifications/notifications.service.js';
+import { queueTicketEmailForRegistration } from '../email/email.service.js';
 
 /**
  * Re-evaluate registration confirmation after a payment decision.
@@ -125,8 +126,18 @@ async function applyDecision(principal, submissionId, decision, { reason = null,
   const action = DECISION_ACTION[decision];
 
   const result = await prisma.$transaction(async (tx) => {
+    // Serialize concurrent decisions on the same submission/registration.
+    await tx.$queryRaw`SELECT id FROM payment_submissions WHERE id = ${submissionId}::uuid FOR UPDATE`;
     const sub = await loadSubmission(tx, submissionId);
+    await tx.$queryRaw`SELECT id FROM registrations WHERE id = ${sub.registrationId}::uuid FOR UPDATE`;
     await assertAssignedVerifier(tx, principal, sub.registration.eventId);
+
+    if (!['PENDING', 'APPROVED', 'CONFIRMED'].includes(sub.registration.status)) {
+      throw new ConflictError(
+        `Cannot review payment for a registration in ${sub.registration.status} status`,
+        'invalid_transition',
+      );
+    }
 
     // Free events bypass verification entirely.
     const config = await tx.eventPaymentConfig.findUnique({ where: { eventId: sub.registration.eventId } });
@@ -134,7 +145,15 @@ async function applyDecision(principal, submissionId, decision, { reason = null,
       throw new UnprocessableError('This event is free; payment verification does not apply', 'free_event');
     }
 
-    // Enforce state transition on the registration-level payment status.
+    // Enforce the transition on BOTH the submission row and the registration's
+    // aggregate payment status. A stale submission (e.g. one already rejected
+    // before a resubmission) must never be reviewed against the newer status.
+    if (!canPaymentTransition(action, sub.status)) {
+      throw new ConflictError(
+        `Cannot ${decision} a submission in ${sub.status} status`,
+        'invalid_transition',
+      );
+    }
     if (!canPaymentTransition(action, sub.registration.paymentStatus)) {
       throw new ConflictError(
         `Cannot ${decision} payment while status is ${sub.registration.paymentStatus}`,
@@ -201,6 +220,7 @@ async function applyDecision(principal, submissionId, decision, { reason = null,
       },
       review: serializeReview(review, { id: principal.userId, fullName: null }),
       registration,
+      registrationId: sub.registrationId,
       notify: {
         userId: sub.registration.userId,
         eventTitle: sub.registration.event?.title ?? 'the event',
@@ -212,11 +232,15 @@ async function applyDecision(principal, submissionId, decision, { reason = null,
 
   // Notify AFTER commit. Fire-and-forget: never affects the decision.
   notifyPaymentStatus(result.notify.userId, {
-    registrationId: submissionId,
+    registrationId: result.registrationId,
     eventTitle: result.notify.eventTitle,
     status: result.notify.status,
     reason: result.notify.reason,
   }).catch(() => {});
+
+  if (result.registration?.id && result.registration.status === 'CONFIRMED') {
+    queueTicketEmailForRegistration(result.registration.id).catch(() => {});
+  }
 
   return {
     submission: result.submission,
@@ -276,8 +300,14 @@ export async function openReview(principal, submissionId, { ip = null } = {}) {
     const sub = await loadSubmission(tx, submissionId);
     await assertAssignedVerifier(tx, principal, sub.registration.eventId);
 
-    if (sub.registration.paymentStatus === 'UNDER_REVIEW') {
+    if (
+      sub.registration.paymentStatus === 'UNDER_REVIEW' &&
+      sub.status === 'UNDER_REVIEW'
+    ) {
       return { submissionId, status: 'UNDER_REVIEW', changed: false };
+    }
+    if (!canPaymentTransition('openReview', sub.status)) {
+      throw new ConflictError(`Cannot open review for a submission in ${sub.status} status`, 'invalid_transition');
     }
     if (!canPaymentTransition('openReview', sub.registration.paymentStatus)) {
       throw new ConflictError(`Cannot open review while status is ${sub.registration.paymentStatus}`, 'invalid_transition');
@@ -289,98 +319,6 @@ export async function openReview(principal, submissionId, { ip = null } = {}) {
       tx,
     );
     return { submissionId, status: 'UNDER_REVIEW', changed: true };
-  });
-}
-
-/**
- * Record a refund. Record only — the platform never moves money. The refund
- * does not alter attendance or tickets.
- */
-export async function recordRefund(principal, registrationId, input, { ip = null } = {}) {
-  const prisma = getPrisma();
-
-  return prisma.$transaction(async (tx) => {
-    const reg = await tx.registration.findUnique({
-      where: { id: registrationId },
-      select: {
-        id: true,
-        paymentStatus: true,
-        eventId: true,
-        payments: { where: { status: 'VERIFIED' }, select: { id: true, amount: true }, orderBy: { submittedAt: 'desc' }, take: 1 },
-      },
-    });
-    if (!reg) throw new NotFoundError('Registration not found');
-
-    // Only a verified payment can be refunded.
-    if (reg.paymentStatus !== 'VERIFIED' && reg.paymentStatus !== 'REFUNDED') {
-      throw new ConflictError('Only a verified payment can be refunded', 'invalid_transition');
-    }
-
-    const verifiedSubmission = reg.payments[0] ?? null;
-
-    const refund = await tx.refund.create({
-      data: {
-        registrationId,
-        submissionId: verifiedSubmission?.id ?? null,
-        amount: input.amount,
-        reason: input.reason,
-        status: input.status,
-        recordedById: principal.userId,
-      },
-    });
-
-    await tx.registration.update({ where: { id: registrationId }, data: { paymentStatus: 'REFUNDED' } });
-
-    await recordAudit(
-      {
-        actorId: principal.userId,
-        action: 'payment.refund.record',
-        targetType: 'registration',
-        targetId: registrationId,
-        before: { paymentStatus: reg.paymentStatus },
-        after: { refundId: refund.id, amount: refund.amount.toString(), status: refund.status, reason: refund.reason },
-        ip,
-      },
-      tx,
-    );
-
-    return {
-      id: refund.id,
-      registrationId,
-      submissionId: refund.submissionId,
-      amount: refund.amount.toString(),
-      reason: refund.reason,
-      status: refund.status,
-      recordedById: refund.recordedById,
-      createdAt: refund.createdAt,
-      // Explicit: money is moved outside the platform.
-      moneyMoved: false,
-    };
-  });
-}
-
-export async function listRefunds(principal, registrationId) {
-  const prisma = getPrisma();
-  const reg = await prisma.registration.findUnique({
-    where: { id: registrationId },
-    select: { id: true, userId: true, eventId: true, event: { select: { departmentId: true } } },
-  });
-  if (!reg) throw new NotFoundError('Registration not found');
-
-  const isOwner = reg.userId === principal.userId;
-  if (!isOwner && !principal.isSuperAdmin) {
-    const deptGranted = principal.departmentPermissions.get(reg.event.departmentId);
-    const eventGranted = principal.eventPermissions.get(reg.eventId);
-    const ok =
-      (deptGranted && (deptGranted.has('payment:read_assigned') || deptGranted.has('*'))) ||
-      (eventGranted && (eventGranted.has('payment:read_assigned') || eventGranted.has('*')));
-    if (!ok) throw new NotFoundError('Registration not found');
-  }
-
-  return prisma.refund.findMany({
-    where: { registrationId },
-    orderBy: [{ createdAt: 'desc' }],
-    select: { id: true, amount: true, reason: true, status: true, createdAt: true, submissionId: true },
   });
 }
 

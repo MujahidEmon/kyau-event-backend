@@ -96,7 +96,7 @@ tasksRouter.use(authenticate());
 tasksRouter.patch(
   '/:id',
   validate({ params: taskIdParamsSchema, body: updateTaskSchema }),
-  policy('committee:update_own_task', { scope: 'any' }),
+  policy(['committee:manage_tasks', 'committee:update_own_task'], { mode: 'any', scope: 'any' }),
   controller.updateTask,
 );
 

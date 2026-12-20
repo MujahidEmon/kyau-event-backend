@@ -21,7 +21,7 @@ eventPaymentsRouter.use(authenticate());
 eventPaymentsRouter.get(
   '/:eventId/payment-config',
   validate({ params: eventIdParamsSchema }),
-  policy(['payment:configure', 'payment:read_assigned'], { mode: 'any', scope: 'any' }),
+  policy(['payment:configure', 'payment:read_assigned', 'payment:submit_self'], { mode: 'any', scope: 'any' }),
   controller.getConfig,
 );
 

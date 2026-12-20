@@ -6,7 +6,11 @@ function actor(req) {
 }
 
 export async function list(req, res) {
-  const { data, meta } = await service.listDepartments(req.validated.query, actor(req));
+  const { data, meta } = await service.listDepartments(
+    req.validated.query,
+    req.principal,
+    actor(req),
+  );
   return success(res, { message: 'OK', data, meta });
 }
 

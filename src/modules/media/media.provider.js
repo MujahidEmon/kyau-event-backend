@@ -1,5 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -115,5 +115,58 @@ export async function storePrivate(ownerUserId, purpose, buffer, { mimetype, ori
     format: String(originalname || '').split('.').pop() ?? null,
     bytes: size,
     storage: 'local-dev',
+  };
+}
+
+const MIME_BY_FORMAT = Object.freeze({
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  pdf: 'application/pdf',
+});
+
+export function contentTypeForFormat(format) {
+  return MIME_BY_FORMAT[String(format || '').toLowerCase()] ?? 'application/octet-stream';
+}
+
+/**
+ * Read a privately stored file through the server (never a public URL).
+ * Development files live in the local temp fallback; production files are
+ * fetched through a signed Cloudinary private-download URL.
+ */
+export async function readPrivate(asset) {
+  const contentType = contentTypeForFormat(asset.format);
+  const publicId = String(asset.cloudinaryPublicId ?? '');
+
+  if (publicId.startsWith('local:')) {
+    const token = publicId.slice(6);
+    const dir = join(tmpdir(), 'kyau-events-private');
+    let names = [];
+    try {
+      names = await readdir(dir);
+    } catch {
+      names = [];
+    }
+    const name = names.find((entry) => entry.startsWith(`${token}-`) && entry.endsWith('.bin'));
+    if (!name) throw new Error('Stored file not found');
+    const buffer = await readFile(join(dir, name));
+    return { buffer, contentType };
+  }
+
+  if (!isCloudinaryConfigured()) {
+    throw new Error('Private file storage is not configured');
+  }
+  const cloudinary = await getCloudinary();
+  const url = cloudinary.utils.private_download_url(publicId, asset.format || '', {
+    resource_type: asset.resourceType || 'image',
+    type: 'private',
+  });
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('Stored file could not be fetched');
+  const buffer = Buffer.from(await response.arrayBuffer());
+  return {
+    buffer,
+    contentType: response.headers.get('content-type') || contentType,
   };
 }

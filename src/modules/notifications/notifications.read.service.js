@@ -67,6 +67,7 @@ export async function markAllRead(userId) {
 
 function canManageEvent(principal, event) {
   if (principal.isSuperAdmin) return true;
+  if (principal.globalPermissions.has('event:update') || principal.globalPermissions.has('*')) return true;
   const ev = principal.eventPermissions.get(event.id);
   if (ev && (ev.has('event:update') || ev.has('*'))) return true;
   const dept = principal.departmentPermissions.get(event.departmentId);

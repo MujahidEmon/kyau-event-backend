@@ -1,6 +1,6 @@
 import { getPrisma } from '../../config/prisma.js';
 import { ForbiddenError, NotFoundError } from '../../utils/app-error.js';
-import { storePrivate } from './media.provider.js';
+import { storePrivate, readPrivate } from './media.provider.js';
 
 const VALID_PURPOSES = ['EVENT_COVER', 'PAYMENT_PROOF', 'REGISTRATION_DOCUMENT', 'SPEAKER_PHOTO', 'OTHER'];
 
@@ -79,6 +79,26 @@ export async function getOwnedMediaForPurpose(userId, id, purpose) {
     throw err;
   }
   return asset;
+}
+
+/**
+ * Read the bytes of a private media file for inline preview.
+ *
+ * The owner may always read their own file. EVENT_COVER images are also
+ * readable by authenticated staff so event covers can be previewed. Payment
+ * proofs and registration documents stay owner-only through this route.
+ */
+export async function getMediaContent(userId, id) {
+  const prisma = getPrisma();
+  const asset = await prisma.mediaAsset.findUnique({ where: { id } });
+  if (!asset) throw new NotFoundError('Media not found');
+  const allowed = asset.ownerUserId === userId || asset.purpose === 'EVENT_COVER';
+  if (!allowed) throw new ForbiddenError('You do not have access to this file');
+  try {
+    return await readPrivate(asset);
+  } catch {
+    throw new NotFoundError('Media file not found');
+  }
 }
 
 export { VALID_PURPOSES };

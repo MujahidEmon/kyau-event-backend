@@ -18,7 +18,15 @@ function rejectProtected(data, ctx) {
 export const updateMeSchema = z
   .object({
     fullName: z.string().trim().min(2).max(120).optional(),
-    phone: z.string().trim().min(6).max(20).optional(),
+    email: z.string().trim().email('Enter a valid email address').max(254).optional(),
+    phone: z
+      .union([
+        z.string().trim().min(6).max(20),
+        z.literal(''),
+        z.null(),
+      ])
+      .transform((value) => (value === '' || value === null ? null : value))
+      .optional(),
   })
   .strict()
   .superRefine((data, ctx) => {

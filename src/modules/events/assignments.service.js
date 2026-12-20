@@ -4,6 +4,27 @@ import { getPagination, buildPaginationMeta } from '../../utils/pagination.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
 import { ASSIGNMENT_GRANTS } from '../access-control/permissions.constants.js';
 import { can } from '../access-control/access-control.service.js';
+import { notifyEventAssignment } from '../notifications/notifications.service.js';
+import { EDITABLE_STATUSES } from './events.constants.js';
+
+// Approval/publishing authority belongs to role holders, never to a delegated
+// custom event role or per-assignment permission override.
+const NON_DELEGABLE_PERMISSIONS = new Set([
+  'event:hod_approve',
+  'event:hod_reject',
+  'event:approve',
+  'event:reject',
+  'event:publish',
+]);
+
+function assertEventMutable(event) {
+  if (!EDITABLE_STATUSES.includes(event.status)) {
+    throw new ConflictError(
+      `Cannot manage staff for an event in ${event.status} status`,
+      'invalid_transition',
+    );
+  }
+}
 
 /**
  * Event staff assignments.
@@ -29,7 +50,15 @@ const ASSIGNMENT_SELECT = {
   createdAt: true,
   updatedAt: true,
   user: {
-    select: { id: true, fullName: true, email: true, studentId: true, employeeId: true },
+    select: {
+      id: true,
+      fullName: true,
+      email: true,
+      studentId: true,
+      employeeId: true,
+      phone: true,
+      department: { select: { id: true, name: true, code: true } },
+    },
   },
   customRole: { select: { id: true, name: true, permissions: true } },
 };
@@ -66,6 +95,7 @@ async function loadEventForAssignment(prisma, principal, eventId) {
 
 function assertCanAssign(principal, event) {
   if (principal.isSuperAdmin) return;
+  if (principal.globalPermissions.has('event:assign_staff') || principal.globalPermissions.has('*')) return;
 
   // Department scope: a department admin holds event:assign_staff at dept level.
   const dept = principal.departmentPermissions.get(event.departmentId);
@@ -78,15 +108,50 @@ function assertCanAssign(principal, event) {
   throw new ForbiddenError('You cannot manage staff for this event');
 }
 
+function assignmentRoleLabel(assignment) {
+  if (assignment.customRole?.name) return assignment.customRole.name;
+  return assignment.assignmentType ?? 'Event role';
+}
+
 /**
  * Prevent privilege escalation: a non-Super-Admin may only grant permissions
- * they themselves hold for this event/department.
+ * they themselves hold for this event/department — except that a staff manager
+ * may delegate a predefined catalog role to *another* user (e.g. assigning a
+ * PAYMENT_VERIFIER so payment review stays separated from the organizer).
+ * Self-assignment and custom permission overrides remain checked.
  */
-function assertCanGrantPermissions(principal, event, permissions) {
-  if (!permissions?.length || principal.isSuperAdmin) return;
+function assertCanGrantPermissions(principal, event, permissions, { delegatedCatalog = false } = {}) {
+  if (!permissions?.length) return;
 
   for (const key of permissions) {
-    if (!can(principal, key, { eventId: event.id, departmentId: event.departmentId })) {
+    if (NON_DELEGABLE_PERMISSIONS.has(key)) {
+      throw new ForbiddenError(
+        `The "${key}" permission cannot be delegated through an event role`,
+        'permission_escalation',
+      );
+    }
+  }
+
+  if (principal.isSuperAdmin) return;
+  if (delegatedCatalog) return;
+
+  // Assignment bundles use the event-level read key; a department-scoped
+  // role holds the matching `_dept` key, which is equivalent for granting.
+  const departmentEquivalents = {
+    'event:read_assigned': 'event:read_dept',
+    'registration:read_assigned': 'registration:read_dept',
+  };
+
+  for (const key of permissions) {
+    // Admin cannot hold registration permissions itself, but it must be able
+    // to delegate registration duties (e.g. REGISTRATION_MANAGER) to event staff.
+    if (principal.isAdmin && key.startsWith('registration:')) continue;
+
+    const allowed =
+      can(principal, key, { eventId: event.id, departmentId: event.departmentId }) ||
+      (departmentEquivalents[key] &&
+        can(principal, departmentEquivalents[key], { departmentId: event.departmentId }));
+    if (!allowed) {
       throw new ForbiddenError(`You cannot grant the "${key}" permission`, 'permission_escalation');
     }
   }
@@ -130,6 +195,7 @@ export async function listAssignments(principal, eventId) {
 export async function createAssignment(principal, eventId, input, { ip = null } = {}) {
   const prisma = getPrisma();
   const event = await loadEventForAssignment(prisma, principal, eventId);
+  assertEventMutable(event);
 
   const hasType = input.assignmentType !== undefined;
   const hasCustom = input.customRoleId !== undefined;
@@ -153,9 +219,14 @@ export async function createAssignment(principal, eventId, input, { ip = null } 
   if (hasType && !Object.prototype.hasOwnProperty.call(ASSIGNMENT_GRANTS, input.assignmentType)) {
     throw new ConflictError(`Unknown assignment type: ${input.assignmentType}`, 'invalid_assignment_type');
   }
-  if (input.customRoleId) await loadCustomRole(prisma, eventId, input.customRoleId);
+  const customRole = input.customRoleId ? await loadCustomRole(prisma, eventId, input.customRoleId) : null;
 
-  assertCanGrantPermissions(principal, event, input.permissions);
+  const catalogGrants = hasType ? ASSIGNMENT_GRANTS[input.assignmentType] : [];
+  const extraGrants = [...(customRole?.permissions ?? []), ...(input.permissions ?? [])];
+  assertCanGrantPermissions(principal, event, catalogGrants, {
+    delegatedCatalog: hasType && !input.customRoleId && input.userId !== principal.userId,
+  });
+  assertCanGrantPermissions(principal, event, extraGrants);
 
   if (input.customRoleId) {
     const duplicate = await prisma.eventAssignment.findFirst({
@@ -167,8 +238,9 @@ export async function createAssignment(principal, eventId, input, { ip = null } 
     }
   }
 
+  let created;
   try {
-    return await prisma.$transaction(async (tx) => {
+    created = await prisma.$transaction(async (tx) => {
       const assignment = await tx.eventAssignment.create({
         data: {
           eventId,
@@ -217,11 +289,22 @@ export async function createAssignment(principal, eventId, input, { ip = null } 
     }
     throw err;
   }
+
+  // Notify AFTER commit (fire-and-forget); assignment correctness never depends on it.
+  if (user.id !== principal.userId) {
+    notifyEventAssignment(user.id, {
+      eventId,
+      eventTitle: event.title,
+      roleLabel: assignmentRoleLabel(created),
+    }).catch(() => {});
+  }
+  return created;
 }
 
 export async function updateAssignment(principal, eventId, assignmentId, input, { ip = null } = {}) {
   const prisma = getPrisma();
   const event = await loadEventForAssignment(prisma, principal, eventId);
+  assertEventMutable(event);
 
   const current = await prisma.eventAssignment.findFirst({
     where: { id: assignmentId, eventId },
@@ -267,13 +350,22 @@ export async function updateAssignment(principal, eventId, assignmentId, input, 
   }
 
   if (input.permissions !== undefined) {
-    assertCanGrantPermissions(principal, event, input.permissions);
     next.permissionsOverride = input.permissions ?? null;
   }
 
   if (!next.assignmentType && !next.customRoleId) {
     throw new ConflictError('An assignment needs a role', 'invalid_assignment_role');
   }
+
+  const customRole = next.customRoleId
+    ? await loadCustomRole(prisma, eventId, next.customRoleId)
+    : null;
+  const catalogGrants = next.assignmentType ? ASSIGNMENT_GRANTS[next.assignmentType] : [];
+  const extraGrants = [...(customRole?.permissions ?? []), ...(next.permissionsOverride ?? [])];
+  assertCanGrantPermissions(principal, event, catalogGrants, {
+    delegatedCatalog: Boolean(next.assignmentType) && !next.customRoleId && current.userId !== principal.userId,
+  });
+  assertCanGrantPermissions(principal, event, extraGrants);
 
   // Duplicate guard for the new role source (excluding this row).
   if (next.customRoleId) {
@@ -304,7 +396,7 @@ export async function updateAssignment(principal, eventId, assignmentId, input, 
     }
   }
 
-  return prisma.$transaction(async (tx) => {
+  const updated = await prisma.$transaction(async (tx) => {
     const assignment = await tx.eventAssignment.update({
       where: { id: assignmentId },
       data: next,
@@ -345,11 +437,22 @@ export async function updateAssignment(principal, eventId, assignmentId, input, 
 
     return toResponse(assignment);
   });
+
+  if (current.userId !== principal.userId) {
+    notifyEventAssignment(current.userId, {
+      eventId,
+      eventTitle: event.title,
+      roleLabel: assignmentRoleLabel(updated),
+      action: 'UPDATED',
+    }).catch(() => {});
+  }
+  return updated;
 }
 
 export async function removeAssignment(principal, eventId, assignmentId, { ip = null } = {}) {
   const prisma = getPrisma();
-  await loadEventForAssignment(prisma, principal, eventId);
+  const event = await loadEventForAssignment(prisma, principal, eventId);
+  assertEventMutable(event);
 
   const assignment = await prisma.eventAssignment.findFirst({
     where: { id: assignmentId, eventId },
@@ -359,9 +462,12 @@ export async function removeAssignment(principal, eventId, assignmentId, { ip = 
       assignmentType: true,
       customRoleId: true,
       permissionsOverride: true,
+      customRole: { select: { id: true, name: true } },
     },
   });
   if (!assignment) throw new NotFoundError('Assignment not found');
+
+  const roleLabel = assignmentRoleLabel(assignment);
 
   await prisma.$transaction(async (tx) => {
     await writeAssignmentHistory(tx, {
@@ -392,6 +498,58 @@ export async function removeAssignment(principal, eventId, assignmentId, { ip = 
       },
       tx,
     );
+  });
+
+  if (assignment.userId !== principal.userId) {
+    notifyEventAssignment(assignment.userId, {
+      eventId,
+      eventTitle: event.title,
+      roleLabel,
+      action: 'REMOVED',
+    }).catch(() => {});
+  }
+}
+
+export async function listMyAssignmentsForUser(userId) {
+  const prisma = getPrisma();
+  const [rows, adminRole] = await Promise.all([
+    prisma.eventAssignment.findMany({
+      where: { userId },
+      orderBy: [{ createdAt: 'desc' }],
+      select: {
+        ...ASSIGNMENT_SELECT,
+        event: {
+          select: {
+            id: true,
+            title: true,
+            status: true,
+            startAt: true,
+            endAt: true,
+            venue: true,
+            visibility: true,
+            category: { select: { id: true, name: true, slug: true } },
+            department: { select: { id: true, name: true, code: true } },
+          },
+        },
+      },
+    }),
+    prisma.userRole.findFirst({
+      where: { userId, role: { name: 'ADMIN' } },
+      select: { id: true },
+    }),
+  ]);
+
+  // The Admin role has no registration capability; do not advertise
+  // registration actions in its assignment links even though the assignment
+  // bundle is the shared organizer bundle.
+  return rows.map((row) => {
+    const assignment = toResponse(row);
+    if (adminRole) {
+      assignment.effectivePermissions = assignment.effectivePermissions.filter(
+        (key) => !key.startsWith('registration:'),
+      );
+    }
+    return assignment;
   });
 }
 
@@ -443,10 +601,14 @@ export async function listAssignableUsers(principal, eventId, query) {
       { email: { contains: query.q, mode: 'insensitive' } },
       { studentId: { contains: query.q, mode: 'insensitive' } },
       { employeeId: { contains: query.q, mode: 'insensitive' } },
+      { phone: { contains: query.q, mode: 'insensitive' } },
     ];
   }
   if (query.role) {
-    const names = query.role === 'FACULTY' ? ['FACULTY', 'ORGANIZER'] : [query.role];
+    const names =
+      query.role === 'FACULTY'
+        ? ['FACULTY', 'ORGANIZER', 'DEPT_ADMIN']
+        : [query.role];
     where.userRoles = { some: { role: { name: { in: names } } } };
   }
 
@@ -463,6 +625,7 @@ export async function listAssignableUsers(principal, eventId, query) {
         email: true,
         studentId: true,
         employeeId: true,
+        phone: true,
         department: { select: { id: true, name: true, code: true } },
         userRoles: { select: { role: { select: { name: true } } } },
       },
@@ -476,6 +639,7 @@ export async function listAssignableUsers(principal, eventId, query) {
       email: user.email,
       studentId: user.studentId,
       employeeId: user.employeeId,
+      phone: user.phone,
       department: user.department,
       roles: user.userRoles.map((ur) => ur.role.name),
     })),
@@ -508,6 +672,7 @@ export async function listCustomRoles(principal, eventId) {
 export async function createCustomRole(principal, eventId, input, { ip = null } = {}) {
   const prisma = getPrisma();
   const event = await loadEventForAssignment(prisma, principal, eventId);
+  assertEventMutable(event);
   assertCanGrantPermissions(principal, event, input.permissions);
 
   try {
@@ -555,7 +720,8 @@ export async function createCustomRole(principal, eventId, input, { ip = null } 
 
 export async function deleteCustomRole(principal, eventId, roleId, { ip = null } = {}) {
   const prisma = getPrisma();
-  await loadEventForAssignment(prisma, principal, eventId);
+  const event = await loadEventForAssignment(prisma, principal, eventId);
+  assertEventMutable(event);
 
   const role = await prisma.eventCustomRole.findFirst({
     where: { id: roleId, eventId },

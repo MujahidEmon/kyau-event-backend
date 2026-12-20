@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 
-const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || '';
+const dbUrl = process.env.TEST_DATABASE_URL || '';
 const suite = dbUrl ? describe : describe.skip;
 
 let app;
@@ -21,7 +21,6 @@ async function cleanup() {
   const events = await prisma.event.findMany({ where: { title: { startsWith: 'PRV Test' } }, select: { id: true } });
   const eventIds = events.map((e) => e.id);
   if (eventIds.length) {
-    await prisma.refund.deleteMany({ where: { registration: { eventId: { in: eventIds } } } });
     await prisma.paymentReview.deleteMany({ where: { submission: { registration: { eventId: { in: eventIds } } } } });
     await prisma.paymentSubmission.deleteMany({ where: { registration: { eventId: { in: eventIds } } } });
     await prisma.registrationStatusHistory.deleteMany({ where: { registration: { eventId: { in: eventIds } } } });
@@ -316,47 +315,6 @@ suite('Payment review integration (real DB)', () => {
     expect(res.body.code).toBe('free_event');
   });
 
-  it('records a refund (Super Admin only by default) as record-only', async () => {
-    const event = await makePaidEvent({ requiresApproval: false });
-    await assignVerifier(event.id, ids.verifier);
-    const { submission, registration } = await registerAndSubmit(ids.payer, event.id, 'REFUND-1');
-    await reviewAs(ids.verifier, submission.id, 'verify');
-
-    // Dept admin / verifier cannot record refunds (D-10).
-    const denied = await (async () => {
-      const t = await helpers.token(ids.verifier);
-      return request(app)
-        .post(`/api/v1/registrations/${registration.id}/refunds`)
-        .set('Authorization', `Bearer ${t}`)
-        .send({ amount: 500, reason: 'event cancelled by university' });
-    })();
-    expect(denied.status).toBe(403);
-
-    const t = await helpers.token(ids.superAdmin);
-    const ok = await request(app)
-      .post(`/api/v1/registrations/${registration.id}/refunds`)
-      .set('Authorization', `Bearer ${t}`)
-      .send({ amount: 500, reason: 'event cancelled by university' });
-    expect(ok.status).toBe(201);
-    expect(ok.body.data.status).toBe('RECORDED');
-    expect(ok.body.data.moneyMoved).toBe(false);
-    expect(ok.body.data.amount).toBe('500');
-
-    const dbReg = await prisma.registration.findUnique({ where: { id: registration.id } });
-    expect(dbReg.paymentStatus).toBe('REFUNDED');
-  });
-
-  it('cannot refund an unverified payment (409)', async () => {
-    const event = await makePaidEvent();
-    const { registration } = await registerAndSubmit(ids.payer, event.id, 'REFUND-UNPAID');
-    const t = await helpers.token(ids.superAdmin);
-    const res = await request(app)
-      .post(`/api/v1/registrations/${registration.id}/refunds`)
-      .set('Authorization', `Bearer ${t}`)
-      .send({ amount: 500, reason: 'trying to refund unpaid' });
-    expect(res.status).toBe(409);
-  });
-
   it('lists the full review history with reviewer identity and timestamps', async () => {
     const event = await makePaidEvent();
     await assignVerifier(event.id, ids.verifier);
@@ -394,5 +352,31 @@ suite('Payment review integration (real DB)', () => {
     const body = JSON.stringify(res.body).toLowerCase();
     expect(body).not.toContain('automatic');
     expect(body).not.toContain('gateway');
+  });
+
+  it('a stale submission cannot be reviewed after a newer resubmission', async () => {
+    const event = await makePaidEvent();
+    await assignVerifier(event.id, ids.verifier);
+    const { submission, registration } = await registerAndSubmit(ids.payer, event.id, 'STALE-1');
+
+    const rejected = await reviewAs(ids.verifier, submission.id, 'reject', { reason: 'wrong reference' });
+    expect(rejected.status).toBe(200);
+
+    const payerToken = await helpers.token(ids.payer);
+    const second = await request(app)
+      .post(`/api/v1/registrations/${registration.id}/payments`)
+      .set('Authorization', `Bearer ${payerToken}`)
+      .send({ method: 'BKASH', amount: 500, reference: 'STALE-2' });
+    expect(second.status).toBe(201);
+
+    // Trying to verify the old rejected submission must fail; only the current
+    // submission may move the registration.
+    const stale = await reviewAs(ids.verifier, submission.id, 'verify');
+    expect(stale.status).toBe(409);
+    expect(stale.body.code).toBe('invalid_transition');
+
+    const dbReg = await prisma.registration.findUnique({ where: { id: registration.id } });
+    expect(dbReg.paymentStatus).toBe('SUBMITTED');
+    expect(dbReg.status).toBe('APPROVED');
   });
 });

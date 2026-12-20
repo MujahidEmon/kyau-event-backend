@@ -35,22 +35,12 @@ describe('ticket token primitives', () => {
 });
 
 describe('QR payload safety', () => {
-  // The payload is an opaque token only. Assert it cannot carry PII regardless
-  // of how it is generated.
-  const PII_PATTERNS = [
-    /@/, // email
-    /\b01[3-9]\d{8}\b/, // BD mobile
-    /\b\d{6,}\b/, // long numeric ids (student id / trx)
-    /kyau/i,
-    /bkash|nagad|rocket/i,
-  ];
-
-  it('a payload produced by the token generator matches no PII pattern', () => {
+  it('the token alphabet carries only opaque base64url characters and no separators', () => {
     for (let i = 0; i < 200; i += 1) {
       const payload = generateOpaqueToken(32);
-      for (const pattern of PII_PATTERNS) {
-        expect(pattern.test(payload)).toBe(false);
-      }
+      expect(payload).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(payload).not.toMatch(/[@\s:./]/);
+      expect(payload).not.toMatch(/kyau|bkash|nagad|rocket/i);
     }
   });
 

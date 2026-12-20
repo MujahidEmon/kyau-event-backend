@@ -7,6 +7,22 @@ import { startEmailWorker, stopEmailWorker } from './modules/email/email.worker.
 
 const app = createApp();
 
+function listenOnPort(port) {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(port);
+    const onError = (err) => {
+      server.removeListener('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.removeListener('error', onError);
+      resolve(server);
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+  });
+}
+
 async function bootstrap() {
   if (env.DATABASE_URL) {
     try {
@@ -23,10 +39,23 @@ async function bootstrap() {
     logger.warn('database_url_missing — starting without database connectivity');
   }
 
-  const server = app.listen(env.PORT, () => {
-    logger.info({ port: env.PORT, env: env.NODE_ENV }, 'server_started');
-    startEmailWorker();
-  });
+  const portCandidates = [...new Set([env.PORT, env.PORT_FALLBACK])];
+  let server = null;
+  for (const port of portCandidates) {
+    try {
+      server = await listenOnPort(port);
+      logger.info({ port: server.address().port, env: env.NODE_ENV }, 'server_started');
+      break;
+    } catch (err) {
+      if (err.code !== 'EADDRINUSE') throw err;
+      logger.warn({ port }, 'port_in_use');
+    }
+  }
+  if (!server) {
+    logger.error({ ports: portCandidates }, 'no_available_port');
+    process.exit(1);
+  }
+  startEmailWorker();
 
   let shuttingDown = false;
   async function shutdown(signal) {

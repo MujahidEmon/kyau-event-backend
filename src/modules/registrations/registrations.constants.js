@@ -24,7 +24,7 @@ export const REGISTRATION_TRANSITIONS = Object.freeze({
   reject: { from: ['PENDING', 'WAITLISTED'], to: 'REJECTED' },
   waitlist: { from: ['PENDING'], to: 'WAITLISTED' },
   confirm: { from: ['APPROVED'], to: 'CONFIRMED' },
-  cancel: { from: ['PENDING', 'APPROVED', 'CONFIRMED'], to: 'CANCELLED' },
+  cancel: { from: ['PENDING', 'APPROVED', 'CONFIRMED', 'WAITLISTED'], to: 'CANCELLED' },
   withdraw: { from: ['APPROVED', 'CONFIRMED'], to: 'WITHDRAWN' },
 });
 

@@ -1,5 +1,5 @@
 // Idempotent seed. Safe to rerun.
-// Seeds: the seven system roles, the six approved event categories, and the
+// Seeds: the system roles, the six approved event categories, and the
 // default university-wide venue catalogue. Never seeds demo users, passwords, or
 // business data.
 import { existsSync } from 'node:fs';
@@ -16,13 +16,14 @@ const prisma = new PrismaClient();
 
 const ROLES = [
   { name: 'SUPER_ADMIN', scopeType: 'GLOBAL', description: 'Full system-level administration' },
+  { name: 'ADMIN', scopeType: 'GLOBAL', description: 'University-wide event administration' },
   // Head of Department is the department-scoped DEPT_ADMIN role (documented
   // mapping); there is no separate HOD role.
   { name: 'DEPT_ADMIN', scopeType: 'DEPARTMENT', description: 'Department-scoped administration (Head of Department)' },
   { name: 'FACULTY', scopeType: 'DEPARTMENT', description: 'Faculty member / event organizer' },
   { name: 'FACULTY_STAFF', scopeType: 'SELF', description: 'Faculty staff (assigned event duties)' },
   // Legacy alias of FACULTY, kept for existing grants and clients.
-  { name: 'ORGANIZER', scopeType: 'EVENT', description: 'Legacy faculty / event organizer alias' },
+  { name: 'ORGANIZER', scopeType: 'DEPARTMENT', description: 'Legacy faculty / event organizer alias' },
   { name: 'STUDENT', scopeType: 'SELF', description: 'Student participant' },
   { name: 'COMMITTEE_MEMBER', scopeType: 'EVENT', description: 'Assigned committee member' },
   { name: 'VOLUNTEER', scopeType: 'EVENT', description: 'Assigned volunteer' },

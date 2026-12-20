@@ -12,7 +12,7 @@ export async function refresh(req, res) {
 }
 
 export async function logout(req, res) {
-  await authService.logout(req.validated.body?.refreshToken);
+  await authService.logout(req.validated.body?.refreshToken, req.auth.userId);
   return noContent(res);
 }
 

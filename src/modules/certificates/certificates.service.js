@@ -36,7 +36,12 @@ async function resolveEventAccess(principal, eventId, keys) {
   });
   if (!event) throw new NotFoundError('Event not found');
 
-  if (hasEventGrant(principal, eventId, keys) || hasDeptGrant(principal, event.departmentId, keys)) {
+  if (
+    principal.globalPermissions?.has('*') ||
+    keys.some((key) => principal.globalPermissions?.has(key)) ||
+    hasEventGrant(principal, eventId, keys) ||
+    hasDeptGrant(principal, event.departmentId, keys)
+  ) {
     return event;
   }
   throw new NotFoundError('Event not found');
@@ -183,29 +188,37 @@ function throwIneligible(eligibility) {
 export async function issueForRegistration(principal, registrationId, { ip } = {}) {
   const prisma = getPrisma();
 
-  const result = await prisma.$transaction(async (tx) => {
-    const registration = await loadIssuableRegistration(tx, registrationId);
-    await resolveEventAccess(principal, registration.eventId, ['certificate:issue']);
+  let result;
+  try {
+    result = await prisma.$transaction(async (tx) => {
+      const registration = await loadIssuableRegistration(tx, registrationId);
+      await resolveEventAccess(principal, registration.eventId, ['certificate:issue']);
 
-    const config = await tx.eventCertificateConfig.findUnique({ where: { eventId: registration.eventId } });
-    const eligibility = certificateEligibility(registration, config);
-    if (!eligibility.eligible) throwIneligible(eligibility);
+      const config = await tx.eventCertificateConfig.findUnique({ where: { eventId: registration.eventId } });
+      const eligibility = certificateEligibility(registration, config);
+      if (!eligibility.eligible) throwIneligible(eligibility);
 
-    const existing = await tx.certificate.findFirst({
-      where: { registrationId, status: 'ACTIVE' },
-      select: { id: true },
+      const existing = await tx.certificate.findFirst({
+        where: { registrationId, status: 'ACTIVE' },
+        select: { id: true },
+      });
+      if (existing) {
+        throw new ConflictError('An active certificate already exists for this registration', 'certificate_already_issued');
+      }
+
+      const certificate = await createCertificateRecord(tx, registration, config, { actorId: principal.userId });
+      await recordAudit(
+        { actorId: principal.userId, action: 'certificate.issue', targetType: 'registration', targetId: registrationId, after: { certificateId: certificate.id, certificateNumber: certificate.certificateNumber }, ip },
+        tx,
+      );
+      return { certificate, recipientEmail: registration.user.email };
     });
-    if (existing) {
+  } catch (err) {
+    if (err?.code === 'P2002') {
       throw new ConflictError('An active certificate already exists for this registration', 'certificate_already_issued');
     }
-
-    const certificate = await createCertificateRecord(tx, registration, config, { actorId: principal.userId });
-    await recordAudit(
-      { actorId: principal.userId, action: 'certificate.issue', targetType: 'registration', targetId: registrationId, after: { certificateId: certificate.id, certificateNumber: certificate.certificateNumber }, ip },
-      tx,
-    );
-    return { certificate, recipientEmail: registration.user.email };
-  });
+    throw err;
+  }
 
   queueCertificateEmail({ ...result.certificate, recipientEmail: result.recipientEmail }).catch(() => {});
   return serialise(result.certificate);
@@ -350,7 +363,9 @@ export async function bulkIssue(principal, eventId, { ip } = {}) {
   });
 
   const existing = await prisma.certificate.findMany({
-    where: { eventId, status: 'ACTIVE' },
+    // Revoked certificates require an explicit reissue; bulk issuance must not
+    // silently recreate them.
+    where: { eventId, status: { in: ['ACTIVE', 'REVOKED'] } },
     select: { registrationId: true },
   });
   const issued = new Set(existing.map((c) => c.registrationId));
@@ -358,6 +373,8 @@ export async function bulkIssue(principal, eventId, { ip } = {}) {
 
   const created = [];
   for (const registration of pending) {
+    const eligibility = certificateEligibility(registration, config);
+    if (!eligibility.eligible) continue;
     try {
       const certificate = await prisma.$transaction((tx) =>
         createCertificateRecord(tx, registration, config, { actorId: principal.userId }),
@@ -400,6 +417,14 @@ export async function bulkIssue(principal, eventId, { ip } = {}) {
 async function assertCertificateAccess(principal, certificate) {
   const prisma = getPrisma();
   if (principal.userId === certificate.registration.userId) return;
+  if (principal.isSuperAdmin) return;
+  if (
+    principal.globalPermissions?.has('*') ||
+    principal.globalPermissions?.has('certificate:issue') ||
+    principal.globalPermissions?.has('report:read_any')
+  ) {
+    return;
+  }
   const event = await prisma.event.findUnique({
     where: { id: certificate.eventId },
     select: { departmentId: true },
@@ -476,18 +501,17 @@ export async function reissue(principal, certificateId, { ip } = {}) {
     if (!old) throw new NotFoundError('Certificate not found');
     await resolveEventAccess(principal, old.eventId, ['certificate:issue']);
 
+    const registration = await loadIssuableRegistration(tx, old.registrationId);
+    const config = await tx.eventCertificateConfig.findUnique({ where: { eventId: old.eventId } });
+    const eligibility = certificateEligibility(registration, config);
+    if (!eligibility.eligible) throwIneligible(eligibility);
+
     if (old.status === 'ACTIVE') {
       await tx.certificate.update({
         where: { id: old.id },
         data: { status: 'REVOKED', revokedAt: new Date(), revokedReason: 'Reissued' },
       });
     }
-
-    const registration = await loadIssuableRegistration(tx, old.registrationId);
-    if (registration.status !== 'CONFIRMED') {
-      throw new ConflictError('Certificates are issued only for confirmed registrations', 'registration_not_confirmed');
-    }
-    const config = await tx.eventCertificateConfig.findUnique({ where: { eventId: old.eventId } });
 
     const created = await createCertificateRecord(tx, registration, config, {
       actorId: principal.userId,
@@ -553,6 +577,13 @@ export async function download(principal, certificateId) {
   });
   if (!certificate) throw new NotFoundError('Certificate not found');
   await assertCertificateAccess(principal, certificate);
+
+  if (certificate.status !== 'ACTIVE') {
+    throw new ConflictError(
+      'This certificate has been revoked and can no longer be downloaded',
+      'certificate_revoked',
+    );
+  }
 
   const pdf = await renderCertificatePdf({
     title: certificate.event?.certificateConfig?.title || 'Certificate of Participation',

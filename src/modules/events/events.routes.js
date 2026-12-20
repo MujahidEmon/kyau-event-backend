@@ -25,7 +25,7 @@ eventsRouter.get('/', optionalAuthenticate(), validate({ query: listEventsQueryS
 eventsRouter.get(
   '/manage/list',
   authenticate(),
-  policy('event:read_dept', { scope: 'any' }),
+  policy(['event:read_dept', 'event:read_any', 'event:read_assigned', 'event:create'], { mode: 'any', scope: 'any' }),
   validate({ query: listEventsQuerySchema }),
   controller.listManaged,
 );

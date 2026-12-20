@@ -1,5 +1,10 @@
 import { getPrisma } from '../../config/prisma.js';
-import { ConflictError, NotFoundError, UnprocessableError } from '../../utils/app-error.js';
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  UnprocessableError,
+} from '../../utils/app-error.js';
 import {
   getPagination,
   buildPaginationMeta,
@@ -9,12 +14,22 @@ import { recordAudit } from '../audit-logs/audit.service.js';
 
 const SORTABLE = ['name', 'code', 'createdAt'];
 
-export async function listDepartments(query, { actorId, ip } = {}) {
+export async function listDepartments(query, principal = null, { actorId, ip } = {}) {
   const prisma = getPrisma();
   const { page, limit, skip, take } = getPagination(query);
   const orderBy = buildOrderBy(query.sort, SORTABLE, { defaultSort: 'name' }) ?? [{ name: 'asc' }];
 
   const where = {};
+  if (principal && !principal.isSuperAdmin) {
+    const globalRead = principal.globalPermissions.has('department:read') || principal.globalPermissions.has('*');
+    if (!globalRead) {
+      const deptIds = [...principal.departmentPermissions.entries()]
+        .filter(([, granted]) => granted.has('department:read') || granted.has('*'))
+        .map(([id]) => id);
+      if (deptIds.length === 0) throw new ForbiddenError();
+      where.id = { in: deptIds };
+    }
+  }
   if (query.status) where.status = query.status;
   if (query.q) {
     where.OR = [
@@ -66,6 +81,9 @@ export async function getDepartment(id, principal) {
   // Department-scoped callers may only read departments they are bound to.
   // Return 404 rather than 403 so existence is not disclosed.
   if (principal && !principal.isSuperAdmin) {
+    if (principal.globalPermissions.has('department:read') || principal.globalPermissions.has('*')) {
+      return dept;
+    }
     const scope = [...principal.departmentPermissions.keys()];
     if (!scope.includes(id)) {
       throw new NotFoundError('Department not found');
@@ -135,7 +153,7 @@ export async function updateDepartmentStatus(id, status, { actorId, ip } = {}) {
   if (status === 'INACTIVE') {
     const [activeUsers, activeEvents] = await prisma.$transaction([
       prisma.user.count({ where: { departmentId: id, status: 'ACTIVE' } }),
-      prisma.event.count({ where: { departmentId: id, status: { in: ['DRAFT', 'SUBMITTED', 'APPROVED', 'PUBLISHED'] } } }),
+      prisma.event.count({ where: { departmentId: id, status: { in: ['DRAFT', 'SUBMITTED', 'PENDING_HOD_APPROVAL', 'PENDING_SUPER_ADMIN_APPROVAL', 'APPROVED', 'PUBLISHED', 'COMPLETED'] } } }),
     ]);
     if (activeUsers > 0 || activeEvents > 0) {
       throw new UnprocessableError(

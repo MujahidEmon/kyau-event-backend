@@ -1,6 +1,7 @@
 import { getPrisma } from '../../config/prisma.js';
 import { ConflictError, NotFoundError, UnprocessableError } from '../../utils/app-error.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
+import { can } from '../access-control/access-control.service.js';
 
 /**
  * Event feedback (PROJECT_CONTEXT §5.15).
@@ -12,31 +13,57 @@ import { recordAudit } from '../audit-logs/audit.service.js';
  *   the organizer summary aggregates answers and never exposes identities.
  */
 
-function hasEventGrant(principal, eventId, keys) {
-  if (principal.isSuperAdmin) return true;
-  const g = principal.eventPermissions.get(eventId);
-  return Boolean(g && (keys.some((k) => g.has(k)) || g.has('*')));
-}
-
-async function resolveEvent(principal, eventId) {
+async function assertEventPermission(principal, eventId, keys) {
   const prisma = getPrisma();
   const event = await prisma.event.findUnique({
     where: { id: eventId },
-    select: { id: true, title: true, departmentId: true, status: true },
+    select: { id: true, title: true, departmentId: true, status: true, visibility: true },
   });
   if (!event) throw new NotFoundError('Event not found');
 
-  const deptGrant = principal.departmentPermissions.get(event.departmentId);
-  const deptAllowed = Boolean(
-    deptGrant && (deptGrant.has('event:update') || deptGrant.has('event:read_dept') || deptGrant.has('report:read_dept') || deptGrant.has('*')),
-  );
-  if (!principal.isSuperAdmin && !deptAllowed && !hasEventGrant(principal, eventId, ['event:update', 'event:read_assigned', 'report:read_assigned'])) {
-    throw new NotFoundError('Event not found');
-  }
+  const allowed =
+    principal.isSuperAdmin ||
+    keys.some((key) => can(principal, key, { eventId, departmentId: event.departmentId }));
+  if (!allowed) throw new NotFoundError('Event not found');
   return event;
 }
 
-export async function getForm(eventId) {
+async function assertCanReadForm(principal, eventId) {
+  const prisma = getPrisma();
+  const event = await prisma.event.findUnique({
+    where: { id: eventId },
+    select: { id: true, title: true, departmentId: true, status: true, visibility: true },
+  });
+  if (!event) throw new NotFoundError('Event not found');
+
+  const isPublic = event.status === 'PUBLISHED' && event.visibility === 'PUBLIC';
+  if (isPublic) return event;
+  if (principal?.isSuperAdmin) return event;
+
+  const staffRead =
+    Boolean(principal) &&
+    ['event:read_assigned', 'event:read_dept', 'feedback:read_summary'].some((key) =>
+      can(principal, key, { eventId, departmentId: event.departmentId }),
+    );
+  if (staffRead) return event;
+
+  if (principal?.userId) {
+    const registration = await prisma.registration.findFirst({
+      where: {
+        eventId,
+        userId: principal.userId,
+        status: { in: ['PENDING', 'APPROVED', 'CONFIRMED'] },
+      },
+      select: { id: true },
+    });
+    if (registration) return event;
+  }
+
+  throw new NotFoundError('Event not found');
+}
+
+export async function getForm(principal, eventId) {
+  await assertCanReadForm(principal, eventId);
   const prisma = getPrisma();
   const form = await prisma.eventFeedbackForm.findUnique({
     where: { eventId },
@@ -56,7 +83,7 @@ export async function getForm(eventId) {
 /** Replace an event's feedback form (blocked once submissions exist). */
 export async function upsertForm(principal, eventId, input, { ip } = {}) {
   const prisma = getPrisma();
-  await resolveEvent(principal, eventId);
+  await assertEventPermission(principal, eventId, ['event:update']);
 
   const existing = await prisma.eventFeedbackForm.findUnique({
     where: { eventId },
@@ -139,9 +166,13 @@ function validateAnswers(questions, answers) {
       errors.push({ field: question.label, code: 'invalid_option', message: `"${question.label}" has an invalid option` });
     }
     if (question.questionType === 'MULTI_CHOICE') {
-      const values = Array.isArray(answer.valueJson) ? answer.valueJson : [];
-      if (options.length && values.some((v) => !options.includes(v))) {
-        errors.push({ field: question.label, code: 'invalid_option', message: `"${question.label}" has an invalid option` });
+      if (!Array.isArray(answer.valueJson)) {
+        errors.push({ field: question.label, code: 'invalid_option', message: `"${question.label}" must be a list of options` });
+      } else {
+        const values = answer.valueJson;
+        if (options.length && values.some((v) => !options.includes(v))) {
+          errors.push({ field: question.label, code: 'invalid_option', message: `"${question.label}" has an invalid option` });
+        }
       }
     }
   }
@@ -182,36 +213,43 @@ export async function submitFeedback(userId, eventId, input) {
     throw new ConflictError('Feedback has already been submitted', 'feedback_already_submitted');
   }
 
-  return prisma.$transaction(async (tx) => {
-    const submission = await tx.feedbackSubmission.create({
-      data: {
-        formId: form.id,
-        eventId,
-        registrationId: registration.id,
-        userId,
-        answers: {
-          create: input.answers.map((a) => ({
-            questionId: a.questionId,
-            rating: a.rating ?? null,
-            value: a.value ?? null,
-            valueJson: a.valueJson ?? null,
-          })),
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const submission = await tx.feedbackSubmission.create({
+        data: {
+          formId: form.id,
+          eventId,
+          registrationId: registration.id,
+          userId,
+          answers: {
+            create: input.answers.map((a) => ({
+              questionId: a.questionId,
+              rating: a.rating ?? null,
+              value: a.value ?? null,
+              valueJson: a.valueJson ?? null,
+            })),
+          },
         },
-      },
-      select: { id: true, eventId: true, createdAt: true },
+        select: { id: true, eventId: true, createdAt: true },
+      });
+      await recordAudit(
+        { actorId: userId, action: 'feedback.submit', targetType: 'event', targetId: eventId, after: { submissionId: submission.id, answers: input.answers.length } },
+        tx,
+      );
+      return submission;
     });
-    await recordAudit(
-      { actorId: userId, action: 'feedback.submit', targetType: 'event', targetId: eventId, after: { submissionId: submission.id, answers: input.answers.length } },
-      tx,
-    );
-    return submission;
-  });
+  } catch (err) {
+    if (err?.code === 'P2002') {
+      throw new ConflictError('Feedback has already been submitted', 'feedback_already_submitted');
+    }
+    throw err;
+  }
 }
 
 /** Organizer summary: per-question aggregates, no participant identities. */
 export async function summary(principal, eventId) {
   const prisma = getPrisma();
-  await resolveEvent(principal, eventId);
+  await assertEventPermission(principal, eventId, ['feedback:read_summary']);
 
   const form = await prisma.eventFeedbackForm.findUnique({
     where: { eventId },

@@ -287,6 +287,18 @@ export async function updateVenue(principal, id, input, { ip } = {}) {
     await assertDepartmentExists(prisma, input.departmentId);
   }
 
+  if (input.status === 'INACTIVE' && before.status !== 'INACTIVE') {
+    const activeBookings = await prisma.venueAllocation.count({
+      where: { venueId: id, status: 'APPROVED', endAt: { gte: new Date() } },
+    });
+    if (activeBookings > 0) {
+      throw new ConflictError(
+        'This venue has upcoming approved bookings and cannot be deactivated',
+        'venue_has_active_bookings',
+      );
+    }
+  }
+
   try {
     return await prisma.$transaction(async (tx) => {
       const venue = await tx.venue.update({
@@ -362,7 +374,140 @@ export async function deactivateVenue(principal, id, { ip } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Allocation requests
+// Automatic venue booking (no approval workflow)
+// ---------------------------------------------------------------------------
+
+/**
+ * Book (or release) the event's selected managed venue automatically.
+ *
+ * Simplified workflow: selecting a managed room on an event and getting the
+ * event APPROVED is enough to hold the room for the event window. The
+ * VenueAllocation row is still maintained (as an APPROVED booking) so venue
+ * availability, scheduling and overlap protection keep working.
+ */
+export async function syncVenueBookingForEvent(
+  tx,
+  event,
+  { actorId = null, note = 'Automatic venue booking' } = {},
+) {
+  const active = ['APPROVED', 'PUBLISHED'].includes(event.status);
+  if (!active || !event.venueId) {
+    await releaseEventVenueBookings(tx, event.id, {
+      reason: active ? 'Event has no managed venue' : 'Event is not approved',
+    });
+    return null;
+  }
+
+  // A single event holds one room at a time: release any other active bookings.
+  await tx.venueAllocation.updateMany({
+    where: {
+      eventId: event.id,
+      status: { in: ['PENDING', 'APPROVED'] },
+      venueId: { not: event.venueId },
+    },
+    data: { status: 'CANCELLED', reviewNote: 'Replaced by the event venue' },
+  });
+
+  const venue = await tx.venue.findUnique({
+    where: { id: event.venueId },
+    select: { id: true, status: true },
+  });
+  if (!venue) throw new NotFoundError('Venue not found');
+  if (venue.status !== 'ACTIVE') {
+    throw new UnprocessableError('This venue is inactive and cannot be booked', 'venue_inactive');
+  }
+
+  const startAt = new Date(event.startAt);
+  const endAt = new Date(event.endAt);
+
+  const existing = await tx.venueAllocation.findFirst({
+    where: {
+      eventId: event.id,
+      venueId: event.venueId,
+      status: { in: ['PENDING', 'APPROVED'] },
+    },
+    select: { id: true, status: true, startAt: true, endAt: true },
+  });
+
+  const clash = await tx.venueAllocation.findFirst({
+    where: {
+      venueId: event.venueId,
+      status: 'APPROVED',
+      startAt: { lt: endAt },
+      endAt: { gt: startAt },
+      eventId: { not: event.id },
+    },
+    select: { id: true, event: { select: { title: true } } },
+  });
+  if (clash) {
+    throw new ConflictError(
+      `This venue is already booked for that time range${clash.event?.title ? ` by "${clash.event.title}"` : ''}`,
+      'venue_unavailable',
+    );
+  }
+
+  try {
+    if (existing) {
+      if (
+        existing.status === 'APPROVED' &&
+        existing.startAt.getTime() === startAt.getTime() &&
+        existing.endAt.getTime() === endAt.getTime()
+      ) {
+        return existing;
+      }
+      return await tx.venueAllocation.update({
+        where: { id: existing.id },
+        data: {
+          status: 'APPROVED',
+          startAt,
+          endAt,
+          reviewedById: actorId ?? null,
+          reviewedAt: new Date(),
+          reviewNote: note,
+        },
+        select: ALLOCATION_SELECT,
+      });
+    }
+
+    return await tx.venueAllocation.create({
+      data: {
+        venueId: event.venueId,
+        eventId: event.id,
+        departmentId: event.departmentId,
+        requestedById: actorId ?? event.createdById,
+        status: 'APPROVED',
+        startAt,
+        endAt,
+        purpose: note,
+        reviewedById: actorId ?? null,
+        reviewedAt: new Date(),
+        reviewNote: note,
+      },
+      select: ALLOCATION_SELECT,
+    });
+  } catch (err) {
+    if (
+      err?.code === 'P2002' ||
+      err?.code === 'P2004' ||
+      /exclusion|conflicting key/i.test(err?.message ?? '')
+    ) {
+      throw new ConflictError('This venue is already booked for that time range', 'venue_unavailable');
+    }
+    throw err;
+  }
+}
+
+/** Cancel active allocations for an event (used when approval is revoked/cancelled). */
+export async function releaseEventVenueBookings(tx, eventId, { reason = 'Event not approved' } = {}) {
+  const result = await tx.venueAllocation.updateMany({
+    where: { eventId, status: { in: ['PENDING', 'APPROVED'] } },
+    data: { status: 'CANCELLED', reviewNote: reason },
+  });
+  return result.count;
+}
+
+// ---------------------------------------------------------------------------
+// Allocation requests (legacy endpoints retained for compatibility)
 // ---------------------------------------------------------------------------
 
 /** Load an event and assert the caller may act on it at department scope. */
@@ -385,6 +530,7 @@ async function loadEventForAllocation(prisma, eventId) {
 
 function assertCanRequestForEvent(principal, event) {
   if (principal.isSuperAdmin) return;
+  if (principal.globalPermissions.has('venue:request') || principal.globalPermissions.has('*')) return;
 
   // Requesting a room is department-scoped: the caller must hold venue:request
   // for the event's own department. An ORGANIZER assignment deliberately does not
@@ -432,6 +578,14 @@ export async function listEventAllocations(principal, eventId) {
 
 function assertCanSeeEvent(principal, event) {
   if (principal.isSuperAdmin) return;
+  if (
+    principal.globalPermissions.has('venue:read_allocations') ||
+    principal.globalPermissions.has('venue:request') ||
+    principal.globalPermissions.has('event:read_any') ||
+    principal.globalPermissions.has('*')
+  ) {
+    return;
+  }
   if (principal.departmentPermissions.has(event.departmentId)) return;
   if (principal.eventPermissions.has(event.id)) return;
   throw new NotFoundError('Event not found');
@@ -447,8 +601,13 @@ export async function listAllocations(principal, query) {
   if (query.eventId) where.eventId = query.eventId;
 
   // Scope: a non-super-admin sees only allocations for departments they
-  // administer; super admins see everything (they are the reviewers).
-  if (!principal.isSuperAdmin) {
+  // administer; super admins and global venue readers see everything.
+  const globalOversight =
+    principal.isSuperAdmin ||
+    principal.globalPermissions.has('venue:read_allocations') ||
+    principal.globalPermissions.has('venue:approve') ||
+    principal.globalPermissions.has('*');
+  if (!globalOversight) {
     let deptIds = [...principal.departmentPermissions.keys()];
     if (query.departmentId) {
       if (!deptIds.includes(query.departmentId)) throw new ForbiddenError();
@@ -599,9 +758,18 @@ export async function reviewAllocation(principal, allocationId, action, input, {
   const reviewed = action === 'approve' || action === 'reject';
 
   const result = await prisma.$transaction(async (tx) => {
-    // On approval, re-check for a conflict inside the transaction. The exclusion
-    // constraint enforces it anyway, but this yields a deterministic 409.
+    // On approval, re-check that the venue is still active and that the window
+    // is free inside the transaction.
     if (action === 'approve') {
+      const venue = await tx.venue.findUnique({
+        where: { id: allocation.venueId },
+        select: { id: true, status: true },
+      });
+      if (!venue) throw new NotFoundError('Venue not found');
+      if (venue.status !== 'ACTIVE') {
+        throw new UnprocessableError('This venue is inactive and cannot be approved', 'venue_inactive');
+      }
+
       const clash = await findOverlap(tx, {
         venueId: allocation.venueId,
         startAt: allocation.startAt,
@@ -630,8 +798,17 @@ export async function reviewAllocation(principal, allocationId, action, input, {
       });
 
       // On approval, set the event's primary venue reference so public event
-      // detail and the picker reflect the allocated room automatically.
+      // detail and the picker reflect the allocated room automatically, and
+      // cancel any other active request for the same event (one room at a time).
       if (action === 'approve') {
+        await tx.venueAllocation.updateMany({
+          where: {
+            eventId: allocation.eventId,
+            id: { not: allocationId },
+            status: { in: ['APPROVED', 'PENDING'] },
+          },
+          data: { status: 'CANCELLED', reviewNote: 'Replaced by approved allocation' },
+        });
         await tx.event.update({ where: { id: allocation.eventId }, data: { venueId: allocation.venueId } });
       }
     } catch (err) {
@@ -716,14 +893,24 @@ export async function cancelAllocation(principal, allocationId, input, { ip } = 
       select: ALLOCATION_SELECT,
     });
 
-    // If this was the event's primary venue and no other approved allocation
-    // remains, clear the reference so the room stops showing as booked.
+    // If this was the event's primary venue, point the event at another
+    // remaining approved allocation (or clear it) so `event.venueId` never
+    // references a cancelled allocation.
     if (allocation.status === 'APPROVED') {
-      const remaining = await tx.venueAllocation.count({
-        where: { eventId: allocation.eventId, status: 'APPROVED' },
+      const event = await tx.event.findUnique({
+        where: { id: allocation.eventId },
+        select: { venueId: true },
       });
-      if (remaining === 0) {
-        await tx.event.update({ where: { id: allocation.eventId }, data: { venueId: null } });
+      if (event?.venueId === allocation.venueId) {
+        const remaining = await tx.venueAllocation.findFirst({
+          where: { eventId: allocation.eventId, status: 'APPROVED' },
+          select: { venueId: true },
+          orderBy: [{ reviewedAt: 'desc' }, { createdAt: 'desc' }],
+        });
+        await tx.event.update({
+          where: { id: allocation.eventId },
+          data: { venueId: remaining?.venueId ?? null },
+        });
       }
     }
 

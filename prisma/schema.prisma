@@ -111,7 +111,6 @@ enum PaymentStatus {
   VERIFIED
   REJECTED
   RESUBMISSION_REQUIRED
-  REFUNDED
 }
 
 enum PaymentMethod {
@@ -126,11 +125,6 @@ enum ReviewDecision {
   VERIFY
   REJECT
   REQUEST_RESUBMISSION
-}
-
-enum RefundStatus {
-  RECORDED
-  PROCESSED
 }
 
 enum TicketStatus {
@@ -237,12 +231,15 @@ model Department {
 
 model User {
   id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  // Student info: name, student ID, contact no (updateable), email
+  // (updateable), and department. Student ID and department are managed by
+  // the university; contact no and email are self-updateable via PATCH /users/me.
   fullName     String     @map("full_name")
   email        String     @unique @db.Citext
   studentId    String?    @unique @map("student_id")
   // Faculty/staff identifier used for assignments and directory search.
   employeeId   String?    @unique @map("employee_id")
-  phone        String?
+  phone        String?    @map("contact_no")
   passwordHash String     @map("password_hash")
   departmentId String?    @map("department_id") @db.Uuid
   status       UserStatus @default(PENDING)
@@ -269,7 +266,7 @@ model User {
   notifications            Notification[]
   announcements            Announcement[]
   auditLogs                AuditLog[]
-  recordedRefunds          Refund[]
+  idempotencyRecords       IdempotencyRecord[]
   paymentReviews           PaymentReview[]
   eventStatusChanges       EventStatusHistory[]
   registrationStatusChanges RegistrationStatusHistory[]
@@ -721,7 +718,6 @@ model Registration {
   documents RegistrationDocument[]
   history   RegistrationStatusHistory[]
   payments  PaymentSubmission[]
-  refunds   Refund[]
   // A registration may have multiple ticket rows over time (revoked + active
   // after a reissue); at most one is ACTIVE, enforced by a partial unique index.
   tickets   Ticket[]
@@ -839,7 +835,6 @@ model PaymentSubmission {
   registration Registration    @relation(fields: [registrationId], references: [id], onDelete: Cascade)
   proof        MediaAsset?     @relation("PaymentProof", fields: [proofMediaId], references: [id], onDelete: SetNull)
   reviews      PaymentReview[]
-  refunds      Refund[]
 
   // Duplicate-reference protection is a GLOBAL unique constraint
   // `payment_reference_unique (method, reference_normalized) WHERE status <> 'REJECTED'`,
@@ -865,24 +860,6 @@ model PaymentReview {
 
   @@index([submissionId, createdAt])
   @@map("payment_reviews")
-}
-
-model Refund {
-  id             String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  registrationId String       @map("registration_id") @db.Uuid
-  submissionId   String?      @map("submission_id") @db.Uuid
-  amount         Decimal      @db.Decimal(12, 2)
-  reason         String?
-  status         RefundStatus @default(RECORDED)
-  recordedById   String       @map("recorded_by") @db.Uuid
-  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz
-
-  registration Registration       @relation(fields: [registrationId], references: [id], onDelete: Cascade)
-  submission   PaymentSubmission? @relation(fields: [submissionId], references: [id], onDelete: SetNull)
-  recordedBy   User               @relation(fields: [recordedById], references: [id], onDelete: Restrict)
-
-  @@index([registrationId])
-  @@map("refunds")
 }
 
 // ---------------------------------------------------------------------------
@@ -1143,6 +1120,28 @@ model AuditLog {
   @@index([actorId, createdAt])
   @@index([action])
   @@map("audit_logs")
+}
+
+// Durable replay store for Idempotency-Key on critical POSTs (registration
+// create, payment submit). A row is claimed as IN_PROGRESS before the business
+// action runs and completed with the serialized response envelope afterwards.
+model IdempotencyRecord {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  scope          String
+  key            String
+  requestHash    String    @map("request_hash")
+  status         String    @default("IN_PROGRESS")
+  responseStatus Int?      @map("response_status")
+  responseBody   Json?     @map("response_body") @db.JsonB
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  completedAt    DateTime? @map("completed_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, scope, key])
+  @@index([createdAt])
+  @@map("idempotency_records")
 }
 
 // ---------------------------------------------------------------------------

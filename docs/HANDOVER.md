@@ -453,7 +453,7 @@ says so via `X-Export-Truncated`.
 | Event categories | list, create (approved six only), toggle |
 | Events | CRUD, full lifecycle, publication, registration window, discovery, history |
 | Event approval | **Two-stage**: FACULTY → HOD (`hod-approve`/`hod-reject`) → Super Admin final (`approve`/`reject`); HOD-created skips the HOD stage; Super-Admin-created auto-approves; no self-approval; critical post-approval edits re-open approval |
-| Event team | Per-event roles (EVENT_ORGANIZER, ATTENDANCE_SCANNER, REGISTRATION_MANAGER, FOOD_MANAGER, FINANCE_MANAGER, CERTIFICATE_MANAGER, VOLUNTEER_COORDINATOR, EVENT_STAFF), custom per-event roles, permission overrides, escalation guard, assignment history, assignable-user search |
+| Event team | Per-event roles (EVENT_ORGANIZER, ATTENDANCE_SCANNER, REGISTRATION_MANAGER, FOOD_MANAGER, FINANCE_MANAGER, CERTIFICATE_MANAGER, VOLUNTEER_COORDINATOR, EVENT_STAFF), custom per-event roles, permission overrides, escalation guard, assignment history, assignable-user search; assigning an event role notifies the assignee and `GET /users/me/assignments` lists their own roles with the event summary. |
 | Event flags | `facultyRegistrationEnabled`, `studentsMustRegister`, `attendanceMandatory`; faculty registration is blocked when disabled |
 | Sessions & speakers | Event session CRUD (ordered, window-checked), speakers linked per event/session |
 | Venues & allocation | Manual venue catalogue (Super Admin); Head-of-Department request → Super-Admin approval; overlap-proof bookings via a PostgreSQL exclusion constraint; rooms render as `booked` in both clients; publish blocked until the room is approved |
@@ -464,7 +464,8 @@ says so via `X-Export-Truncated`.
 | Attendance | QR check-in (atomic), manual fallback, corrections, event-scoped staff |
 | Committees | committees, members, leads, tasks, least-privilege field control |
 | Tours | destination, itinerary, consent flag, single supervisor, groups/vehicles — reusing event registration/payment |
-| Notifications | in-app notifications + approval/submission/decision/certificate types; emitted after commit, never blocking correctness |
+| Notifications | in-app notifications + approval/submission/decision/certificate/assignment types; emitted after commit, never blocking correctness |
+| Role catalog | `GET /roles` returns role ids/scopes so Super Admin can grant Admin, HOD, Faculty and Student roles from the web console. |
 | Email delivery | Resend outbox (`email_outbox`) with retry/backoff, delivery status, dedupe, ticket QR and certificate-issued emails; `SKIPPED` + logged when no API key |
 | Reports | event registration/payment/attendance/committee summaries, participant list, CSV export; **department and institution roll-ups** |
 | Dashboard | Role-aware overview (institution / department / assigned-event scope) |
@@ -516,7 +517,7 @@ says so via `X-Export-Truncated`.
 npm install
 cp .env.example .env          # fill in real values
 npx prisma migrate deploy
-npm run prisma:seed           # 9 roles + 10 departments + 6 categories + 4 venues, idempotent
+npm run prisma:seed           # 10 roles + 10 departments + 6 categories + 4 venues, idempotent
 npm run dev                   # http://localhost:4000
 npm test                      # needs TEST_DATABASE_URL or DATABASE_URL
 ```

@@ -11,7 +11,6 @@ import {
   rejectPaymentSchema,
   requestResubmissionSchema,
   reviewNoteSchema,
-  refundSchema,
 } from '../src/modules/payments/payments.review.validation.js';
 
 describe('payment transition table (STATE-TRANSITIONS §3.3)', () => {
@@ -23,7 +22,6 @@ describe('payment transition table (STATE-TRANSITIONS §3.3)', () => {
     ['reject', 'UNDER_REVIEW', 'REJECTED'],
     ['requestResubmission', 'SUBMITTED', 'RESUBMISSION_REQUIRED'],
     ['requestResubmission', 'UNDER_REVIEW', 'RESUBMISSION_REQUIRED'],
-    ['refund', 'VERIFIED', 'REFUNDED'],
   ];
   for (const [action, from, to] of legal) {
     it(`allows ${action}: ${from} → ${to}`, () => {
@@ -34,14 +32,11 @@ describe('payment transition table (STATE-TRANSITIONS §3.3)', () => {
 
   const illegal = [
     ['verify', 'VERIFIED'],
-    ['verify', 'REFUNDED'],
     ['verify', 'UNPAID'],
     ['verify', 'WAIVED'],
     ['reject', 'VERIFIED'],
     ['reject', 'REJECTED'],
     ['requestResubmission', 'VERIFIED'],
-    ['refund', 'UNPAID'],
-    ['refund', 'SUBMITTED'],
     ['openReview', 'VERIFIED'],
     ['unknown', 'SUBMITTED'],
   ];
@@ -53,7 +48,7 @@ describe('payment transition table (STATE-TRANSITIONS §3.3)', () => {
 
   it('exposes all documented statuses', () => {
     expect(PAYMENT_STATUSES).toEqual([
-      'UNPAID', 'WAIVED', 'SUBMITTED', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'RESUBMISSION_REQUIRED', 'REFUNDED',
+      'UNPAID', 'WAIVED', 'SUBMITTED', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'RESUBMISSION_REQUIRED',
     ]);
   });
 });
@@ -83,23 +78,6 @@ describe('review payload validation', () => {
   it('note requires content', () => {
     expect(reviewNoteSchema.safeParse({ note: '' }).success).toBe(false);
     expect(reviewNoteSchema.safeParse({ note: 'looks right' }).success).toBe(true);
-  });
-
-  it('refund requires a positive amount and a reason', () => {
-    expect(refundSchema.safeParse({ amount: 0, reason: 'test reason' }).success).toBe(false);
-    expect(refundSchema.safeParse({ amount: 500, reason: 'no' }).success).toBe(false);
-    expect(refundSchema.safeParse({ amount: 500, reason: 'event cancelled' }).success).toBe(true);
-  });
-
-  it('refund status defaults to RECORDED', () => {
-    const parsed = refundSchema.parse({ amount: 500, reason: 'event cancelled' });
-    expect(parsed.status).toBe('RECORDED');
-  });
-
-  it('refund rejects a client-supplied recordedBy', () => {
-    expect(
-      refundSchema.safeParse({ amount: 500, reason: 'event cancelled', recordedBy: 'x' }).success,
-    ).toBe(false);
   });
 });
 

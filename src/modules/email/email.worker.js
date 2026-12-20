@@ -1,6 +1,6 @@
 import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
-import { processOutbox } from './email.service.js';
+import { isEmailConfigured, processOutbox } from './email.service.js';
 
 /**
  * Small in-process outbox worker. The durable outbox + `dedupeKey` unique index
@@ -11,7 +11,7 @@ let timer = null;
 let running = false;
 
 export function startEmailWorker({ intervalMs = 60_000 } = {}) {
-  if (timer || !env.RESEND_API_KEY || env.isTest) return null;
+  if (timer || !isEmailConfigured() || env.isTest) return null;
 
   timer = setInterval(async () => {
     if (running) return;

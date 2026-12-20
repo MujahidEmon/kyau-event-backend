@@ -22,6 +22,10 @@ usersRouter.use(authenticate());
 usersRouter.get('/me', controller.me);
 usersRouter.patch('/me', validate({ body: updateMeSchema }), controller.updateMe);
 
+// Self event duties (event assignments with their event summary). Declared
+// before `/:id` so `/me/assignments` is not captured as a user id.
+usersRouter.get('/me/assignments', controller.myAssignments);
+
 // US-03 — list (Super Admin all; Dept Admin forced to own department).
 // `scope: any` = must hold the key somewhere; the service constrains rows.
 usersRouter.get(
@@ -89,3 +93,9 @@ usersRouter.delete(
   policy('user:assign_role', { scope: 'global' }),
   controller.revokeRole,
 );
+
+// Role catalog. Mounted at /roles so administrators can discover role ids for
+// role assignment without hard-coding seeded ids.
+export const rolesRouter = Router();
+rolesRouter.use(authenticate());
+rolesRouter.get('/', policy('user:assign_role', { scope: 'global' }), controller.roleCatalog);

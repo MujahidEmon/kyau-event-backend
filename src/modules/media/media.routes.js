@@ -3,7 +3,7 @@ import { authenticate } from '../../middlewares/authenticate.js';
 import { uploadSingle } from '../../middlewares/upload.js';
 import { success, created } from '../../utils/response.js';
 import { z } from 'zod';
-import { uploadMedia } from './media.service.js';
+import { uploadMedia, getMediaContent, getOwnedMedia } from './media.service.js';
 
 export const mediaRouter = Router();
 
@@ -47,8 +47,16 @@ mediaRouter.post(
   },
 );
 
+mediaRouter.get('/:id/content', authenticate(), async (req, res) => {
+  const file = await getMediaContent(req.auth.userId, req.params.id);
+  res.setHeader('Content-Type', file.contentType);
+  res.setHeader('Content-Length', String(file.buffer.length));
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.setHeader('Content-Disposition', 'inline');
+  return res.status(200).send(file.buffer);
+});
+
 mediaRouter.get('/:id', authenticate(), async (req, res) => {
-  const { getOwnedMedia } = await import('./media.service.js');
   const asset = await getOwnedMedia(req.auth.userId, req.params.id);
   // Never expose a public URL; private files are served through an
   // access-checked pathway. Metadata only.

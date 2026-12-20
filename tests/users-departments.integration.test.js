@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 
 // Users & departments integration tests against a REAL database.
-const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || '';
+const dbUrl = process.env.TEST_DATABASE_URL || '';
 const suite = dbUrl ? describe : describe.skip;
 
 let app;
@@ -113,6 +113,32 @@ suite('Users & departments integration (real DB)', () => {
       .send({ status: 'ACTIVE', passwordHash: 'hack' });
     expect(res.status).toBe(400);
     expect(res.body.code).toBe('validation_error');
+  });
+
+  it('PATCH /users/me updates email, can clear phone, and rejects duplicate email', async () => {
+    const token = await helpers.token(ids.student1);
+    const updated = await request(app)
+      .patch('/api/v1/users/me')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ email: 'UD-Student1-New@kyau.edu.bd', phone: null });
+    expect(updated.status).toBe(200);
+    expect(updated.body.data.email).toBe('ud-student1-new@kyau.edu.bd');
+    expect(updated.body.data.phone).toBeNull();
+
+    const duplicate = await request(app)
+      .patch('/api/v1/users/me')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ email: EMAILS.student2 });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.code).toBe('email_in_use');
+
+    // Restore the original email for the rest of the suite.
+    const restored = await request(app)
+      .patch('/api/v1/users/me')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ email: EMAILS.student1 });
+    expect(restored.status).toBe(200);
+    expect(restored.body.data.email).toBe(EMAILS.student1);
   });
 
   it('dept admin lists only their own department users', async () => {

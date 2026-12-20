@@ -1,9 +1,21 @@
 import { success, created, noContent } from '../../utils/response.js';
+import { beginIdempotent } from '../../utils/idempotency.js';
 import * as service from './registrations.service.js';
+import * as emailService from '../email/email.service.js';
 
 export async function register(req, res) {
-  const registration = await service.register(req.auth.userId, req.validated.params.eventId, req.validated.body);
-  return created(res, { message: 'Registration submitted', data: registration });
+  const idem = await beginIdempotent(req, `registration.create:${req.validated.params.eventId}`);
+  if (idem?.replayed) return res.status(idem.status).json(idem.body);
+  let registration;
+  try {
+    registration = await service.register(req.auth.userId, req.validated.params.eventId, req.validated.body);
+  } catch (err) {
+    if (idem) await idem.release();
+    throw err;
+  }
+  const body = { success: true, message: 'Registration submitted', data: registration, meta: null };
+  const payload = idem ? await idem.complete(201, body) : body;
+  return res.status(201).json(payload);
 }
 
 export async function listMine(req, res) {
@@ -49,9 +61,26 @@ export async function cancel(req, res) {
   return success(res, { message: 'Registration cancelled', data: registration });
 }
 
+export async function resendTicketEmail(req, res) {
+  const registration = await service.getRegistrationForTicketEmail(req.principal, req.validated.params.id);
+  const data = await emailService.resendTicketEmailForRegistration(registration.id);
+  const message = !data.providerConfigured
+    ? 'Ticket email prepared — configure an email provider to deliver it'
+    : data.status === 'SENT'
+      ? 'Ticket email sent'
+      : 'Ticket email queued';
+  return success(res, { message, data });
+}
+
+export async function previewTicketEmail(req, res) {
+  await service.getRegistrationForTicketEmail(req.principal, req.validated.params.id);
+  const data = await emailService.previewTicketEmailForRegistration(req.validated.params.id);
+  return success(res, { message: 'OK', data });
+}
+
 // Form fields
 export async function listFormFields(req, res) {
-  const data = await service.listFormFields(req.validated.params.eventId);
+  const data = await service.listFormFields(req.principal, req.validated.params.eventId);
   return success(res, { message: 'OK', data });
 }
 

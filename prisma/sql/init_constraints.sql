@@ -34,8 +34,6 @@ ALTER TABLE event_payment_configs
   ADD CONSTRAINT event_payment_configs_fee_non_negative_check CHECK (fee_amount >= 0);
 ALTER TABLE payment_submissions
   ADD CONSTRAINT payment_submissions_amount_positive_check CHECK (amount > 0);
-ALTER TABLE refunds
-  ADD CONSTRAINT refunds_amount_positive_check CHECK (amount > 0);
 
 -- Media byte size positive (ERD §2.6).
 ALTER TABLE media_assets

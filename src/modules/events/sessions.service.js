@@ -1,6 +1,7 @@
 import { getPrisma } from '../../config/prisma.js';
-import { ForbiddenError, NotFoundError, UnprocessableError } from '../../utils/app-error.js';
+import { ConflictError, ForbiddenError, NotFoundError, UnprocessableError } from '../../utils/app-error.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
+import { EDITABLE_STATUSES } from './events.constants.js';
 
 /**
  * Event sessions and speakers (PROJECT_CONTEXT §5.10, §5.11).
@@ -23,12 +24,26 @@ async function loadEventForManage(prisma, eventId) {
 }
 
 function assertCanManage(principal, event) {
-  if (principal.isSuperAdmin) return;
-  const ev = principal.eventPermissions.get(event.id);
-  if (ev && (ev.has('event:update') || ev.has('*'))) return;
-  const dept = principal.departmentPermissions.get(event.departmentId);
-  if (dept && (dept.has('event:update') || dept.has('*'))) return;
-  throw new ForbiddenError('You cannot manage sessions or speakers for this event');
+  if (!principal.isSuperAdmin) {
+    const hasPermission =
+      principal.globalPermissions.has('event:update') ||
+      principal.globalPermissions.has('*') ||
+      (principal.eventPermissions.has(event.id) &&
+        (principal.eventPermissions.get(event.id).has('event:update') ||
+          principal.eventPermissions.get(event.id).has('*'))) ||
+      (principal.departmentPermissions.has(event.departmentId) &&
+        (principal.departmentPermissions.get(event.departmentId).has('event:update') ||
+          principal.departmentPermissions.get(event.departmentId).has('*')));
+    if (!hasPermission) {
+      throw new ForbiddenError('You cannot manage sessions or speakers for this event');
+    }
+  }
+  if (!EDITABLE_STATUSES.includes(event.status)) {
+    throw new ConflictError(
+      `Cannot manage sessions or speakers for an event in ${event.status} status`,
+      'invalid_transition',
+    );
+  }
 }
 
 function assertCanRead(principal, event) {

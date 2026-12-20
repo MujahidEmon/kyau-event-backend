@@ -119,10 +119,27 @@ export async function resolvePrincipal(userId) {
     addTo(eventPermissions, eventId, granted);
   }
 
+  // Registration is outside the Admin *role*: it carries no registration keys
+  // by role, and strip them defensively from role-derived scopes. Explicit
+  // event assignments (e.g. EVENT_ORGANIZER on a central event the Admin
+  // created, or REGISTRATION_MANAGER) remain event-scoped grants, so the Admin
+  // can manage registrations for that event only.
+  const hasAdminRole = user.userRoles.some((ur) => ur.role.name === 'ADMIN');
+  if (hasAdminRole && !isSuperAdmin) {
+    const stripRegistration = (set) => {
+      for (const key of [...set]) {
+        if (key.startsWith('registration:') || key === '*') set.delete(key);
+      }
+    };
+    stripRegistration(globalPermissions);
+    for (const set of departmentPermissions.values()) stripRegistration(set);
+  }
+
   return {
     userId: user.id,
     departmentId: user.departmentId,
     isSuperAdmin,
+    isAdmin: hasAdminRole,
     globalPermissions,
     departmentPermissions,
     eventPermissions,
@@ -137,6 +154,19 @@ export function flattenPermissions(principal) {
   for (const set of principal.departmentPermissions.values()) for (const p of set) all.add(p);
   for (const set of principal.eventPermissions.values()) for (const p of set) all.add(p);
   return [...all].sort();
+}
+
+/** Scoped grants for clients that need per-event/department UI gating. */
+export function scopedPermissions(principal) {
+  return {
+    global: [...principal.globalPermissions].sort(),
+    departments: Object.fromEntries(
+      [...principal.departmentPermissions.entries()].map(([id, set]) => [id, [...set].sort()]),
+    ),
+    events: Object.fromEntries(
+      [...principal.eventPermissions.entries()].map(([id, set]) => [id, [...set].sort()]),
+    ),
+  };
 }
 
 /**
@@ -235,6 +265,7 @@ export async function resolveUserKind(userId) {
     isStudent: roles.has('STUDENT'),
     isFaculty: roles.has('FACULTY') || roles.has('ORGANIZER'),
     isFacultyStaff: roles.has('FACULTY_STAFF'),
+    isAdmin: roles.has('ADMIN'),
   };
 }
 

@@ -14,8 +14,8 @@ import { departmentIdsFor, eventIdsFor } from '../access-control/access-control.
  */
 
 const REGISTRATION_STATUSES = ['PENDING', 'APPROVED', 'CONFIRMED', 'REJECTED', 'WAITLISTED', 'CANCELLED', 'WITHDRAWN'];
-const PAYMENT_STATUSES = ['UNPAID', 'WAIVED', 'SUBMITTED', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'RESUBMISSION_REQUIRED', 'REFUNDED'];
-const EVENT_STATUSES = ['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'PUBLISHED', 'CANCELLED', 'COMPLETED', 'ARCHIVED'];
+const PAYMENT_STATUSES = ['UNPAID', 'WAIVED', 'SUBMITTED', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'RESUBMISSION_REQUIRED'];
+const EVENT_STATUSES = ['DRAFT', 'SUBMITTED', 'PENDING_HOD_APPROVAL', 'PENDING_SUPER_ADMIN_APPROVAL', 'APPROVED', 'REJECTED', 'PUBLISHED', 'CANCELLED', 'COMPLETED', 'ARCHIVED'];
 
 function zeroed(keys) {
   const out = {};
@@ -37,6 +37,12 @@ function hasEventGrant(principal, eventId, keys) {
 function resolveScope(principal) {
   if (principal.isSuperAdmin) {
     return { kind: 'INSTITUTION', eventWhere: {}, departmentIds: null, canSeeAmounts: true };
+  }
+
+  // University-wide event administration (ADMIN): aggregate across every
+  // department without exposing financial totals unless separately granted.
+  if (principal.globalPermissions.has('report:read_any') || principal.globalPermissions.has('event:read_any')) {
+    return { kind: 'INSTITUTION', eventWhere: {}, departmentIds: null, canSeeAmounts: false };
   }
 
   // Department-level oversight (Dept Admin).
@@ -77,6 +83,12 @@ function hasAnyDeptKey(principal, deptIds, keys) {
 
 function assertDepartmentAccess(principal, departmentId) {
   if (principal.isSuperAdmin) return;
+  if (
+    principal.globalPermissions.has('report:read_any') ||
+    principal.globalPermissions.has('event:read_any')
+  ) {
+    return;
+  }
   if (!hasDeptGrant(principal, departmentId, ['report:read_dept', 'report:read_any', 'event:read_dept'])) {
     // 404 so an out-of-scope department is never disclosed (403/404 convention).
     throw new NotFoundError('Department not found');
@@ -143,6 +155,7 @@ export async function overview(principal) {
     select: {
       id: true,
       title: true,
+      status: true,
       startAt: true,
       venue: true,
       venueRef: { select: { id: true, name: true, location: true } },

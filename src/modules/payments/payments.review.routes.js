@@ -7,9 +7,7 @@ import {
   rejectPaymentSchema,
   requestResubmissionSchema,
   reviewNoteSchema,
-  refundSchema,
   submissionIdParamsSchema,
-  registrationIdParamsSchema,
 } from './payments.review.validation.js';
 import * as controller from './payments.review.controller.js';
 
@@ -62,23 +60,4 @@ paymentReviewRouter.get(
   '/:id/reviews',
   validate({ params: submissionIdParamsSchema }),
   controller.listReviews,
-);
-
-// Mounted under /registrations.
-export const registrationRefundRouter = Router();
-registrationRefundRouter.use(authenticate());
-
-// PY-15 — record a refund (D-10: Super Admin only by default)
-registrationRefundRouter.post(
-  '/:id/refunds',
-  validate({ params: registrationIdParamsSchema, body: refundSchema }),
-  policy('payment:record_refund', { scope: 'global' }),
-  controller.recordRefund,
-);
-
-// PY-16 — list refunds
-registrationRefundRouter.get(
-  '/:id/refunds',
-  validate({ params: registrationIdParamsSchema }),
-  controller.listRefunds,
 );

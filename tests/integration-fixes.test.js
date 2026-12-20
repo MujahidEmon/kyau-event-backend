@@ -3,7 +3,7 @@ import request from 'supertest';
 import { waitForNotificationCount } from './helpers/wait.js';
 
 // Regression tests for the integration-review fixes (Prompt 22).
-const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || '';
+const dbUrl = process.env.TEST_DATABASE_URL || '';
 const suite = dbUrl ? describe : describe.skip;
 
 let app; let prisma; let helpers;
@@ -107,9 +107,15 @@ suite('Integration-review fixes', () => {
     expect(after.status).toBe('REVOKED');
     expect(after.revokedAt).toBeTruthy();
 
-    // Registration is cancelled too.
+    // Registration is cancelled too, with history and capacity bookkeeping.
     const regRow = await prisma.registration.findUnique({ where: { id: reg.body.data.id } });
     expect(regRow.status).toBe('CANCELLED');
+    const cancelHistory = await prisma.registrationStatusHistory.findFirst({
+      where: { registrationId: reg.body.data.id, toStatus: 'CANCELLED' },
+    });
+    expect(cancelHistory).not.toBeNull();
+    const eventRow = await prisma.event.findUnique({ where: { id: ev.id } });
+    expect(eventRow.registeredCount).toBe(0);
   });
 
   it('C1: a revoked-by-cancel ticket cannot be used for check-in', async () => {

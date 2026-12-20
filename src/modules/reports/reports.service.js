@@ -34,6 +34,16 @@ async function resolveReportableEvent(principal, eventId) {
   if (!event) throw new NotFoundError('Event not found');
 
   if (principal.isSuperAdmin) return event;
+  if (
+    principal.globalPermissions.has('report:read_any') ||
+    principal.globalPermissions.has('report:read_assigned') ||
+    principal.globalPermissions.has('event:read_any') ||
+    principal.globalPermissions.has('event:read_dept') ||
+    principal.globalPermissions.has('registration:read_dept') ||
+    principal.globalPermissions.has('*')
+  ) {
+    return event;
+  }
 
   const allowed =
     hasEventGrant(principal, eventId, ['report:read_assigned', 'registration:read_assigned', 'event:read_assigned']) ||
@@ -91,6 +101,16 @@ export async function participantList(principal, eventId, query) {
   const { page, limit, skip, take } = getPagination(query);
   const where = { eventId };
   if (query.status) where.status = query.status;
+  if (query.paymentStatus) where.paymentStatus = query.paymentStatus;
+  if (query.q) {
+    where.user = {
+      OR: [
+        { fullName: { contains: query.q, mode: 'insensitive' } },
+        { studentId: { contains: query.q, mode: 'insensitive' } },
+        { email: { contains: query.q, mode: 'insensitive' } },
+      ],
+    };
+  }
 
   const [total, rows] = await prisma.$transaction([
     prisma.registration.count({ where }),

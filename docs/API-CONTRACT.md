@@ -204,7 +204,7 @@ Returns `id`, `fullName`, `email`, `department`, `status`, `roles` (with scopes)
 
 - `GET /users` filters: `departmentId`, `role`, `status`, `q`. Dept Admin is **forced** to `departmentId = own`; a mismatched `departmentId` → `403`.
 - `POST /users` body: `{ fullName, email?, studentId?, phone?, departmentId?, roleIds?: [] }`. Allowed only per D-1/D-H; `studentId`/`email` uniqueness enforced (`409`). **Never accept `password_hash`, `status`, or `token_version` from client.**
-- `PATCH /users/me` body allow-list: `{ fullName?, phone? }`. Email/student Id changes require a separate verified flow `[OPEN]`.
+- `PATCH /users/me` body allow-list: `{ fullName?, email?, phone? }`. Student ID and department remain managed by the university; `phone` is the updateable contact no.
 - `PATCH /users/{id}/status` body: `{ status: "ACTIVE" | "INACTIVE" }`; bumps `token_version` to revoke live access tokens.
 - `POST /users/{id}/roles` body: `{ roleId, departmentId? }`; cannot grant a role broader than caller's; no self-escalation (`403`).
 

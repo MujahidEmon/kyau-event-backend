@@ -5,6 +5,7 @@ import {
   UnprocessableError,
 } from '../../utils/app-error.js';
 import { hashToken } from '../../utils/crypto.js';
+import { parseEmailQrToken } from './tickets.service.js';
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
 import { assertEventPermission, can } from '../access-control/access-control.service.js';
@@ -73,32 +74,59 @@ export async function checkInWithQr(principal, eventId, rawToken, { ip = null } 
   assertEventOpen(event);
 
   const tokenHash = hashToken(rawToken);
+  const emailToken = parseEmailQrToken(rawToken);
 
   return prisma.$transaction(async (tx) => {
-    // Atomic one-shot claim scoped to this event.
-    const claimed = await tx.$queryRaw`
-      UPDATE tickets
-         SET used_at = now(), used_by = ${principal.userId}::uuid
-       WHERE token_hash = ${tokenHash}
-         AND used_at IS NULL
-         AND status = 'ACTIVE'
-         AND event_id = ${eventId}::uuid
-      RETURNING id, registration_id
-    `;
+    // Atomic one-shot claim scoped to this event. Email QR tokens are verified
+    // by signature + ticket row; dashboard tokens by their stored hash.
+    let claimed = [];
+    if (emailToken) {
+      claimed = await tx.$queryRaw`
+        UPDATE tickets
+           SET used_at = now(), used_by = ${principal.userId}::uuid, status = 'USED'
+         WHERE id = ${emailToken.ticketId}::uuid
+           AND issued_at = ${new Date(emailToken.issuedAtMs)}
+           AND used_at IS NULL
+           AND status = 'ACTIVE'
+           AND event_id = ${eventId}::uuid
+        RETURNING id, registration_id
+      `;
+    }
+    if (claimed.length === 0) {
+      claimed = await tx.$queryRaw`
+        UPDATE tickets
+           SET used_at = now(), used_by = ${principal.userId}::uuid, status = 'USED'
+         WHERE token_hash = ${tokenHash}
+           AND used_at IS NULL
+           AND status = 'ACTIVE'
+           AND event_id = ${eventId}::uuid
+        RETURNING id, registration_id
+      `;
+    }
 
     if (claimed.length === 0) {
       // Distinguish causes without leaking the ticket across events.
-      const ticket = await tx.ticket.findUnique({
-        where: { tokenHash },
-        select: { id: true, status: true, eventId: true, usedAt: true },
+      const ticket = await tx.ticket.findFirst({
+        where: {
+          OR: [
+            { tokenHash },
+            ...(emailToken ? [{ id: emailToken.ticketId }] : []),
+          ],
+        },
+        select: { id: true, status: true, eventId: true, usedAt: true, issuedAt: true },
       });
       if (!ticket) throw new NotFoundError('Invalid ticket');
+      if (emailToken && new Date(ticket.issuedAt).getTime() !== emailToken.issuedAtMs) {
+        throw new NotFoundError('Invalid ticket');
+      }
       if (ticket.eventId !== eventId) {
         // Do not disclose that the ticket belongs to a different event.
         throw new NotFoundError('Invalid ticket');
       }
       if (ticket.status === 'REVOKED') throw new ConflictError('Ticket has been revoked', 'ticket_revoked');
-      if (ticket.usedAt) throw new ConflictError('Ticket has already been used', 'ticket_already_used');
+      if (ticket.status === 'USED' || ticket.usedAt) {
+        throw new ConflictError('Ticket has already been used', 'ticket_already_used');
+      }
       throw new ConflictError('Ticket is not valid for check-in', 'ticket_invalid');
     }
 
@@ -115,16 +143,24 @@ export async function checkInWithQr(principal, eventId, rawToken, { ip = null } 
       throw new ConflictError('Registration is not confirmed', 'registration_not_confirmed');
     }
 
-    const record = await tx.attendanceRecord.create({
-      data: {
-        registrationId,
-        eventId,
-        method: 'QR',
-        checkedInById: principal.userId,
-        checkedInAt: new Date(),
-      },
-      select: ATTENDANCE_SELECT,
-    });
+    let record;
+    try {
+      record = await tx.attendanceRecord.create({
+        data: {
+          registrationId,
+          eventId,
+          method: 'QR',
+          checkedInById: principal.userId,
+          checkedInAt: new Date(),
+        },
+        select: ATTENDANCE_SELECT,
+      });
+    } catch (err) {
+      if (err?.code === 'P2002') {
+        throw new ConflictError('Participant is already checked in', 'already_checked_in');
+      }
+      throw err;
+    }
 
     await recordAudit(
       { actorId: principal.userId, action: 'attendance.checkin', targetType: 'registration', targetId: registrationId, after: { method: 'QR', eventId }, ip },
@@ -169,19 +205,27 @@ export async function checkInManually(principal, eventId, { registrationId, reas
     // Mark the active ticket used, if any (keeps ticket and attendance in sync).
     await tx.ticket.updateMany({
       where: { registrationId, status: 'ACTIVE', usedAt: null },
-      data: { usedAt: new Date(), usedById: principal.userId },
+      data: { status: 'USED', usedAt: new Date(), usedById: principal.userId },
     });
 
-    const record = await tx.attendanceRecord.create({
-      data: {
-        registrationId,
-        eventId,
-        method: 'MANUAL',
-        checkedInById: principal.userId,
-        checkedInAt: new Date(),
-      },
-      select: ATTENDANCE_SELECT,
-    });
+    let record;
+    try {
+      record = await tx.attendanceRecord.create({
+        data: {
+          registrationId,
+          eventId,
+          method: 'MANUAL',
+          checkedInById: principal.userId,
+          checkedInAt: new Date(),
+        },
+        select: ATTENDANCE_SELECT,
+      });
+    } catch (err) {
+      if (err?.code === 'P2002') {
+        throw new ConflictError('Participant is already checked in', 'already_checked_in');
+      }
+      throw err;
+    }
 
     await recordAudit(
       {
@@ -220,6 +264,23 @@ export async function correctAttendance(principal, attendanceId, { correctionTyp
 
     await assertEventPermission(principal, record.eventId, 'attendance:correct');
 
+    if (correctionType === 'EDIT' && checkedInAt !== undefined) {
+      const event = await tx.event.findUnique({
+        where: { id: record.eventId },
+        select: { startAt: true, endAt: true },
+      });
+      if (
+        !event ||
+        checkedInAt.getTime() > Date.now() ||
+        !isWithinCheckinWindow(event, checkedInAt)
+      ) {
+        throw new UnprocessableError(
+          'Corrected check-in time must be within the event check-in window and not in the future',
+          'checkin_window_closed',
+        );
+      }
+    }
+
     // EDIT changes fields on the live record; UNDO removes it and frees the
     // ticket; REINSTATE is intentionally not a separate operation (reinstating a
     // participant whose attendance was undone is done by checking them in again,
@@ -228,6 +289,13 @@ export async function correctAttendance(principal, attendanceId, { correctionTyp
       throw new UnprocessableError(
         'Attendance cannot be reinstated directly; check the participant in again instead',
         'reinstatement_not_supported',
+      );
+    }
+
+    if (correctionType === 'EDIT' && method === undefined && checkedInAt === undefined) {
+      throw new UnprocessableError(
+        'An edit correction needs a new method or check-in time',
+        'correction_requires_changes',
       );
     }
 
@@ -246,8 +314,12 @@ export async function correctAttendance(principal, attendanceId, { correctionTyp
     if (correctionType === 'UNDO') {
       // Reset the ticket to ACTIVE so the participant may be checked in again.
       await tx.ticket.updateMany({
-        where: { registrationId: record.registrationId, usedAt: { not: null } },
-        data: { usedAt: null, usedById: null },
+        where: {
+          registrationId: record.registrationId,
+          status: { in: ['USED', 'ACTIVE'] },
+          usedAt: { not: null },
+        },
+        data: { status: 'ACTIVE', usedAt: null, usedById: null },
       });
       await tx.attendanceRecord.delete({ where: { id: attendanceId } });
     } else if (correctionType === 'EDIT') {
@@ -285,9 +357,6 @@ export async function listEventAttendance(principal, eventId, query) {
   }
 
   const { page, limit, skip, take } = getPagination(query);
-  const where = { eventId };
-  if (query.method) where.method = query.method;
-  if (query.q) where.registration = { user: { fullName: { contains: query.q, mode: 'insensitive' } } };
 
   // SEC-3 (security audit): a SCANNER operates a door and does not need the
   // full participant roll with names. Only callers with a management-level
@@ -301,6 +370,14 @@ export async function listEventAttendance(principal, eventId, query) {
       eventId,
       departmentId: event.departmentId,
     });
+
+  const where = { eventId };
+  if (query.method) where.method = query.method;
+  // Name search is only applied when the caller may see names, otherwise the
+  // row count would become a name oracle for scanners.
+  if (query.q && canSeeNames) {
+    where.registration = { user: { fullName: { contains: query.q, mode: 'insensitive' } } };
+  }
 
   const [total, rows] = await prisma.$transaction([
     prisma.attendanceRecord.count({ where }),
@@ -326,6 +403,10 @@ export async function getMyAttendance(userId, query) {
   const prisma = getPrisma();
   const { page, limit, skip, take } = getPagination(query);
   const where = { registration: { userId } };
+  if (query.method) where.method = query.method;
+  if (query.q) {
+    where.event = { title: { contains: query.q, mode: 'insensitive' } };
+  }
 
   const [total, rows] = await prisma.$transaction([
     prisma.attendanceRecord.count({ where }),
@@ -343,4 +424,57 @@ export async function getMyAttendance(userId, query) {
     }),
   ]);
   return { data: rows, meta: buildPaginationMeta({ page, limit, total }) };
+}
+
+/**
+ * Minimal participant lookup for manual check-in.
+ *
+ * Scanners hold attendance:manual_checkin but not necessarily registration
+ * read access, so this returns only the fields needed to identify a participant
+ * at the door.
+ */
+export async function lookupManualCheckinParticipants(principal, eventId, query) {
+  const prisma = getPrisma();
+  const event = await prisma.event.findUnique({
+    where: { id: eventId },
+    select: { id: true, departmentId: true },
+  });
+  if (!event) throw new NotFoundError('Event not found');
+  if (!principal.isSuperAdmin) {
+    const allowed = can(principal, 'attendance:manual_checkin', {
+      eventId,
+      departmentId: event.departmentId,
+    });
+    if (!allowed) throw new NotFoundError('Event not found');
+  }
+
+  const where = { eventId, status: { in: ['PENDING', 'APPROVED', 'CONFIRMED'] } };
+  if (query.q) {
+    where.user = {
+      OR: [
+        { fullName: { contains: query.q, mode: 'insensitive' } },
+        { studentId: { contains: query.q, mode: 'insensitive' } },
+      ],
+    };
+  }
+  const rows = await prisma.registration.findMany({
+    where,
+    orderBy: { registeredAt: 'asc' },
+    take: query.limit ?? 25,
+    select: {
+      id: true,
+      status: true,
+      paymentStatus: true,
+      user: { select: { fullName: true, studentId: true } },
+      attendance: { select: { id: true } },
+    },
+  });
+  return rows.map((row) => ({
+    registrationId: row.id,
+    participantName: row.user.fullName,
+    studentId: row.user.studentId,
+    status: row.status,
+    paymentStatus: row.paymentStatus,
+    checkedIn: Boolean(row.attendance),
+  }));
 }

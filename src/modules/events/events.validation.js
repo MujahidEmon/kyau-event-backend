@@ -25,7 +25,7 @@ const baseEventFields = {
   endAt: isoDate,
   registrationOpenAt: isoDate,
   registrationCloseAt: isoDate,
-  capacity: z.coerce.number().int().min(0).max(1_000_000),
+  capacity: z.coerce.number().int().min(1).max(1_000_000),
   requiresApproval: z.coerce.boolean(),
   allowWaitlist: z.coerce.boolean().default(false),
   facultyRegistrationEnabled: z.coerce.boolean().default(false),
@@ -135,6 +135,7 @@ export const listEventsQuerySchema = paginationQuerySchema.extend({
   visibility: z.enum(['PUBLIC', 'PRIVATE']).optional(),
   startAfter: isoDate.optional(),
   startBefore: isoDate.optional(),
+  endsAfter: isoDate.optional(),
   availability: z.enum(['has_capacity']).optional(),
 });
 

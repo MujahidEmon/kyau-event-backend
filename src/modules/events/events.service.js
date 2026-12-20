@@ -21,6 +21,10 @@ import {
   APPROVAL_ACTIONS,
   CRITICAL_EVENT_FIELDS,
 } from './events.constants.js';
+import {
+  releaseEventVenueBookings,
+  syncVenueBookingForEvent,
+} from '../venues/venues.service.js';
 
 const SORTABLE = ['startAt', 'createdAt', 'title', 'publishedAt'];
 
@@ -45,10 +49,25 @@ const PUBLIC_SELECT = {
   registeredCount: true,
   requiresApproval: true,
   allowWaitlist: true,
+  facultyRegistrationEnabled: true,
+  studentsMustRegister: true,
+  attendanceMandatory: true,
   publishedAt: true,
   coverMediaId: true,
   contactEmail: true,
   contactPhone: true,
+  // Public payment policy. Receiver accounts/methods stay in the authenticated
+  // payment-configuration endpoint, available to registered participants.
+  paymentConfig: {
+    select: {
+      isPaid: true,
+      feeAmount: true,
+      currency: true,
+      paymentDeadline: true,
+      proofRequired: true,
+      instructions: true,
+    },
+  },
   createdAt: true,
   updatedAt: true,
   category: { select: { id: true, name: true, slug: true } },
@@ -95,6 +114,24 @@ function toResponse(event, { admin = false, now = new Date() } = {}) {
   return { ...base, derivedState: deriveEventState(event, now) };
 }
 
+/** Compare a patch value with the stored value without false positives. */
+function fieldChanged(field, inputValue, beforeValue) {
+  if (inputValue === undefined) return false;
+  void field;
+  if (inputValue instanceof Date || beforeValue instanceof Date) {
+    const next = new Date(inputValue).getTime();
+    const prev = new Date(beforeValue).getTime();
+    if (!Number.isNaN(next) && !Number.isNaN(prev)) return next !== prev;
+  }
+  if (typeof inputValue === 'number' || typeof beforeValue === 'number') {
+    return Number(inputValue) !== Number(beforeValue);
+  }
+  if (inputValue === null || beforeValue === null || beforeValue === undefined) {
+    return (inputValue ?? null) !== (beforeValue ?? null);
+  }
+  return String(inputValue) !== String(beforeValue);
+}
+
 function stripAdminFields(event) {
   const { createdById, approvedById, approvedAt, ...rest } = event;
   void createdById;
@@ -118,7 +155,13 @@ function stripAdminFields(event) {
 function assertCanSee(principal, event, permission) {
   if (principal.isSuperAdmin) return;
 
-  const globalOk = principal.globalPermissions.has(permission) || principal.globalPermissions.has('*');
+  const globalOk =
+    principal.globalPermissions.has(permission) ||
+    principal.globalPermissions.has('*') ||
+    // A university-wide read grant covers the scoped read keys as well.
+    (permission.startsWith('event:read') &&
+      (principal.globalPermissions.has('event:read_any') ||
+        principal.globalPermissions.has('event:read_dept')));
   if (globalOk) return;
 
   if (principal.departmentPermissions.has(event.departmentId)) {
@@ -144,13 +187,37 @@ function deptSibling(permission) {
 /** Management list scope: null = all events. */
 function managementScope(principal) {
   if (principal.isSuperAdmin) return null;
+  if (
+    principal.globalPermissions.has('event:read_any') ||
+    principal.globalPermissions.has('event:read_dept')
+  ) {
+    return null;
+  }
   const deptIds = [...principal.departmentPermissions.keys()];
   const eventIds = [...principal.eventPermissions.keys()];
-  if (deptIds.length === 0 && eventIds.length === 0) throw new ForbiddenError();
+  if (deptIds.length === 0 && eventIds.length === 0) {
+    // A central Admin has event:create but no department/event scope until they
+    // create their first event (creation auto-assigns them). An empty list is
+    // correct; it must not become a 403.
+    if (principal.globalPermissions.has('event:create')) {
+      return { deptIds: [], eventIds: [] };
+    }
+    throw new ForbiddenError();
+  }
   return { deptIds, eventIds };
 }
 
-export async function listPublicEvents(query) {
+/** A global event author with no department-event authority (central Admin). */
+function isCentralEventAuthor(principal) {
+  return (
+    !principal.isSuperAdmin &&
+    principal.globalPermissions.has('event:create') &&
+    !principal.globalPermissions.has('event:read_dept') &&
+    !principal.globalPermissions.has('event:read_any')
+  );
+}
+
+export async function listPublicEvents(query, principal) {
   const prisma = getPrisma();
   const { page, limit, skip, take } = getPagination(query);
   const orderBy = buildOrderBy(query.sort, SORTABLE, { defaultSort: 'startAt' }) ?? [{ startAt: 'asc' }];
@@ -164,20 +231,51 @@ export async function listPublicEvents(query) {
   if (query.departmentId) where.departmentId = query.departmentId;
   if (query.startAfter) where.startAt = { ...(where.startAt ?? {}), gte: query.startAfter };
   if (query.startBefore) where.startAt = { ...(where.startAt ?? {}), lte: query.startBefore };
+  if (query.endsAfter) where.endAt = { ...(where.endAt ?? {}), gte: query.endsAfter };
+
+  // A DEPARTMENT-only event is visible only to its own department. Anonymous
+  // callers and other departments must not discover it (or its detail page).
+  const seesAllAudiences =
+    principal?.isSuperAdmin ||
+    principal?.globalPermissions?.has('*') ||
+    principal?.globalPermissions?.has('event:read_any');
+  if (!seesAllAudiences) {
+    where.AND = [
+      principal?.departmentId
+        ? {
+            OR: [
+              { audience: { not: 'DEPARTMENT' } },
+              { audience: 'DEPARTMENT', departmentId: principal.departmentId },
+            ],
+          }
+        : { audience: { not: 'DEPARTMENT' } },
+    ];
+  }
   // "has_capacity" is applied after the query: comparing a column to another
   // column is not expressible in the Prisma filter DSL.
   const onlyAvailable = query.availability === 'has_capacity';
+  const now = new Date();
+
+  if (onlyAvailable) {
+    // Capacity comparison is column-to-column, which the Prisma filter DSL
+    // cannot express. Filter before paginating so `total` and pages stay accurate.
+    const rows = await prisma.event.findMany({ where, orderBy, select: PUBLIC_SELECT });
+    const filtered = rows.filter((e) => e.registeredCount < e.capacity);
+    const paged = filtered.slice(skip, skip + limit);
+    return {
+      data: paged.map((row) => toResponse(row, { now })),
+      meta: buildPaginationMeta({ page, limit, total: filtered.length }),
+    };
+  }
 
   const [total, rows] = await prisma.$transaction([
     prisma.event.count({ where }),
     prisma.event.findMany({ where, orderBy, skip, take, select: PUBLIC_SELECT }),
   ]);
 
-  const now = new Date();
-  const filtered = onlyAvailable ? rows.filter((e) => e.registeredCount < e.capacity) : rows;
   return {
-    data: filtered.map((row) => toResponse(row, { now })),
-    meta: buildPaginationMeta({ page, limit, total: onlyAvailable ? filtered.length : total }),
+    data: rows.map((row) => toResponse(row, { now })),
+    meta: buildPaginationMeta({ page, limit, total }),
   };
 }
 
@@ -214,9 +312,32 @@ export async function getEvent(id, principal) {
   const event = await prisma.event.findUnique({ where: { id }, select: ADMIN_SELECT });
   if (!event) throw new NotFoundError('Event not found');
 
-  // Public visibility allows any authenticated caller to read published events.
+  // Public visibility allows a published public event to be read. A
+  // DEPARTMENT-only event is public only to its own department (staff with an
+  // explicit event grant may still read it through assertCanSee below).
   const isPublic = event.status === 'PUBLISHED' && event.visibility === 'PUBLIC';
-  if (isPublic) return toResponse(event, { admin: false });
+  if (isPublic) {
+    const audienceAllows =
+      event.audience !== 'DEPARTMENT' ||
+      principal?.isSuperAdmin ||
+      principal?.globalPermissions?.has('*') ||
+      principal?.globalPermissions?.has('event:read_any') ||
+      (principal?.departmentId && principal.departmentId === event.departmentId);
+    if (audienceAllows) {
+      // Scoped staff still receive the management shape (createdById etc.)
+      // even for public events; anonymous/ordinary readers get the public shape.
+      let scopedStaff = false;
+      if (principal) {
+        try {
+          assertCanSee(principal, event, 'event:read_assigned');
+          scopedStaff = true;
+        } catch {
+          scopedStaff = false;
+        }
+      }
+      return toResponse(event, { admin: scopedStaff });
+    }
+  }
 
   assertCanSee(principal, event, 'event:read_assigned');
   return toResponse(event, { admin: true });
@@ -226,9 +347,9 @@ export async function getStatusHistory(id, principal, query) {
   const prisma = getPrisma();
   const event = await prisma.event.findUnique({ where: { id }, select: { id: true, departmentId: true, status: true, visibility: true } });
   if (!event) throw new NotFoundError('Event not found');
-  if (!(event.status === 'PUBLISHED' && event.visibility === 'PUBLIC')) {
-    assertCanSee(principal, event, 'event:read_assigned');
-  }
+  // Status history is staff-scoped data: always enforce the caller's scope,
+  // even for published public events.
+  assertCanSee(principal, event, 'event:read_assigned');
 
   const { page, limit, skip, take } = getPagination(query);
   const where = { eventId: id };
@@ -276,6 +397,29 @@ async function assertVenueUsable(prisma, venueId) {
   return venue;
 }
 
+async function resolveUserAuthority(prisma, userId, departmentId) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      userRoles: { select: { role: { select: { name: true } }, departmentId: true } },
+    },
+  });
+  const roles = user?.userRoles ?? [];
+
+  if (roles.some((r) => r.role.name === 'SUPER_ADMIN')) return 'SUPER_ADMIN';
+  if (roles.some((r) => r.role.name === 'ADMIN')) return 'ADMIN';
+  if (
+    roles.some(
+      (r) =>
+        r.role.name === 'DEPT_ADMIN' &&
+        (r.departmentId === null || r.departmentId === departmentId),
+    )
+  ) {
+    return 'HOD';
+  }
+  return 'FACULTY';
+}
+
 /**
  * Determine the authority of the event's creator, which selects the approval
  * path on submit:
@@ -284,30 +428,12 @@ async function assertVenueUsable(prisma, venueId) {
  *   FACULTY     → faculty-created, enters the HOD stage first
  */
 async function resolveCreatorAuthority(prisma, event) {
-  const creator = await prisma.user.findUnique({
-    where: { id: event.createdById },
-    select: {
-      userRoles: { select: { role: { select: { name: true } }, departmentId: true } },
-    },
-  });
-  const roles = creator?.userRoles ?? [];
-
-  if (roles.some((r) => r.role.name === 'SUPER_ADMIN')) return 'SUPER_ADMIN';
-  if (
-    roles.some(
-      (r) =>
-        r.role.name === 'DEPT_ADMIN' &&
-        (r.departmentId === null || r.departmentId === event.departmentId),
-    )
-  ) {
-    return 'HOD';
-  }
-  return 'FACULTY';
+  return resolveUserAuthority(prisma, event.createdById, event.departmentId);
 }
 
 function submitTargetForAuthority(authority) {
   if (authority === 'SUPER_ADMIN') return 'APPROVED';
-  if (authority === 'HOD') return 'PENDING_SUPER_ADMIN_APPROVAL';
+  if (authority === 'HOD' || authority === 'ADMIN') return 'PENDING_SUPER_ADMIN_APPROVAL';
   return 'PENDING_HOD_APPROVAL';
 }
 
@@ -348,12 +474,22 @@ export async function createEvent(principal, input, { ip } = {}) {
   const prisma = getPrisma();
 
   // Department scope: a non-super-admin may only create events in a department
-  // they hold event:create for.
+  // they hold event:create for. A global grant (university-wide Admin) may
+  // create for any department.
   if (!principal.isSuperAdmin) {
+    const globalGranted =
+      principal.globalPermissions.has('event:create') || principal.globalPermissions.has('*');
     const deptGranted = principal.departmentPermissions.get(input.departmentId);
-    if (!deptGranted || !deptGranted.has('event:create')) {
+    if (!globalGranted && (!deptGranted || !deptGranted.has('event:create'))) {
       throw new ForbiddenError('You cannot create events for that department');
     }
+  }
+
+  // Central Admin creates university-wide events only. Department events belong
+  // to the department's HOD/faculty scope.
+  const centralAuthor = isCentralEventAuthor(principal);
+  if (centralAuthor && input.audience !== 'UNIVERSITY') {
+    throw new ForbiddenError('Admins can only create university-wide central events');
   }
 
   await assertCategoryActive(prisma, input.categoryId);
@@ -372,6 +508,23 @@ export async function createEvent(principal, input, { ip } = {}) {
     await tx.eventStatusHistory.create({
       data: { eventId: event.id, fromStatus: null, toStatus: 'DRAFT', actorId: principal.userId },
     });
+
+    // The Admin who creates a central event owns its operations. Event-scoped
+    // assignment keeps that authority away from every department event.
+    if (centralAuthor) {
+      await tx.eventAssignment.create({
+        data: {
+          eventId: event.id,
+          userId: principal.userId,
+          assignmentType: 'EVENT_ORGANIZER',
+          // Preserve the Admin's ability to publish their own central event
+          // after Super-Admin approval without widening department-event access.
+          permissionsOverride: ['event:publish'],
+          assignedById: principal.userId,
+        },
+      });
+    }
+
     await recordAudit(
       { actorId: principal.userId, action: 'event.create', targetType: 'event', targetId: event.id, after: { title: event.title, status: event.status }, ip },
       tx,
@@ -390,10 +543,22 @@ export async function updateEvent(principal, id, input, { ip } = {}) {
     throw new ConflictError(`Cannot edit an event in ${before.status} status`, 'invalid_transition');
   }
 
+  // Central events stay university-wide; a department audience would turn them
+  // into a department event, which the Admin must not manage.
+  if (
+    isCentralEventAuthor(principal) &&
+    input.audience !== undefined &&
+    input.audience !== 'UNIVERSITY'
+  ) {
+    throw new ForbiddenError('Admins can only manage university-wide central events');
+  }
+
   // Once registrations exist, the fields that would invalidate them are locked
   // (STATE-TRANSITIONS §1.5; overriding requires an explicit decision D-23).
+  // Only an actual value change counts — round-tripping unchanged form values
+  // must remain editable.
   const lockedFields = ['startAt', 'endAt', 'capacity', 'registrationCloseAt'];
-  const attemptsLocked = lockedFields.some((f) => input[f] !== undefined);
+  const attemptsLocked = lockedFields.some((f) => fieldChanged(f, input[f], before[f]));
   if (attemptsLocked && before.registeredCount > 0) {
     throw new UnprocessableError(
       'Cannot change dates or capacity once registrations exist',
@@ -412,18 +577,36 @@ export async function updateEvent(principal, id, input, { ip } = {}) {
     data.slug = await uniqueSlug(prisma, input.title, id);
   }
 
+  // Validate the effective window after merging the patch with stored values.
+  const mergedStart = data.startAt ?? before.startAt;
+  const mergedEnd = data.endAt ?? before.endAt;
+  const mergedOpen = data.registrationOpenAt ?? before.registrationOpenAt;
+  const mergedClose = data.registrationCloseAt ?? before.registrationCloseAt;
+  if (new Date(mergedEnd).getTime() <= new Date(mergedStart).getTime()) {
+    throw new UnprocessableError('endAt must be after startAt', 'event_window_invalid');
+  }
+  if (new Date(mergedClose).getTime() > new Date(mergedStart).getTime()) {
+    throw new UnprocessableError('registrationCloseAt must be on or before startAt', 'event_window_invalid');
+  }
+  if (new Date(mergedOpen).getTime() >= new Date(mergedClose).getTime()) {
+    throw new UnprocessableError('registrationCloseAt must be after registrationOpenAt', 'event_window_invalid');
+  }
+
   // A critical change after approval re-opens approval instead of silently
-  // keeping an approved/published event whose substance changed.
-  const changedCritical = CRITICAL_EVENT_FIELDS.filter(
-    (field) => input[field] !== undefined && String(input[field]) !== String(before[field]),
+  // keeping an approved/published event whose substance changed. The editor's
+  // authority decides the next approval stage (Super Admin edits stay live).
+  const changedCritical = CRITICAL_EVENT_FIELDS.filter((field) =>
+    fieldChanged(field, input[field], before[field]),
   );
-  const authority = await resolveCreatorAuthority(prisma, before);
+  const authority = await resolveUserAuthority(prisma, principal.userId, before.departmentId);
   const requiresReapproval =
     changedCritical.length > 0 &&
     ['APPROVED', 'PUBLISHED'].includes(before.status) &&
     authority !== 'SUPER_ADMIN';
   const reapprovalTarget =
-    authority === 'HOD' ? 'PENDING_SUPER_ADMIN_APPROVAL' : 'PENDING_HOD_APPROVAL';
+    authority === 'HOD' || authority === 'ADMIN'
+      ? 'PENDING_SUPER_ADMIN_APPROVAL'
+      : 'PENDING_HOD_APPROVAL';
 
   if (requiresReapproval) {
     data.status = reapprovalTarget;
@@ -434,6 +617,27 @@ export async function updateEvent(principal, id, input, { ip } = {}) {
 
   return prisma.$transaction(async (tx) => {
     const event = await tx.event.update({ where: { id }, data, select: ADMIN_SELECT });
+
+    // If a critical edit re-opens approval, release the room until it is
+    // approved again (the venue is auto-booked on the next approval). If a
+    // Super Admin changes the time/venue while the event stays approved, keep
+    // the allocation in sync instead of leaving a stale booking.
+    const venueWindowChanged = ['startAt', 'endAt', 'venueId'].some((field) =>
+      fieldChanged(field, input[field], before[field]),
+    );
+    if (requiresReapproval) {
+      await releaseEventVenueBookings(tx, id, {
+        reason: 'Event re-entered approval after a critical change',
+      });
+    } else if (
+      venueWindowChanged &&
+      ['APPROVED', 'PUBLISHED'].includes(event.status)
+    ) {
+      await syncVenueBookingForEvent(tx, event, {
+        actorId: principal.userId,
+        note: 'Venue booking updated after event edit',
+      });
+    }
 
     if (requiresReapproval) {
       await tx.eventStatusHistory.create({
@@ -473,72 +677,72 @@ export async function updateEvent(principal, id, input, { ip } = {}) {
  */
 export async function transitionEvent(principal, id, action, { reason = null, ip = null } = {}) {
   const prisma = getPrisma();
-  const before = await prisma.event.findUnique({ where: { id }, select: ADMIN_SELECT });
-  if (!before) throw new NotFoundError('Event not found');
-
-  assertCanSee(principal, before, `event:${action}`);
-
-  if (!canTransition(action, before.status)) {
-    throw new ConflictError(
-      `Cannot ${action} an event in ${before.status} status`,
-      'invalid_transition',
-    );
-  }
-
-  // No one may approve or reject their own event — including a Super Admin.
-  if (APPROVAL_ACTIONS.includes(action) && before.createdById === principal.userId) {
-    throw new ForbiddenError('You cannot approve or reject your own event', 'self_approval_forbidden');
-  }
-
-  if (action === 'complete' && new Date(before.endAt).getTime() > Date.now()) {
-    throw new UnprocessableError('Cannot complete an event that has not ended', 'event_not_ended');
-  }
-
-  if (action === 'publish') {
-    // Required public fields must be present before publication. A location is
-    // satisfied by EITHER a free-text venue or a managed, approved room. If a
-    // room is referenced but its booking is still only PENDING, publishing is
-    // blocked so the apps never advertise an unconfirmed room.
-    const hasFreeTextVenue = Boolean(before.venue);
-    const hasManagedVenue = Boolean(before.venueId);
-    if (!before.title || !before.description || (!hasFreeTextVenue && !hasManagedVenue)) {
-      throw new UnprocessableError('Event is missing required public fields', 'event_incomplete');
-    }
-    if (hasManagedVenue) {
-      const approved = await prisma.venueAllocation.findFirst({
-        where: { eventId: id, venueId: before.venueId, status: 'APPROVED' },
-        select: { id: true },
-      });
-      if (!approved) {
-        throw new UnprocessableError(
-          'The requested venue has not been approved yet',
-          'venue_not_approved',
-        );
-      }
-    }
-    if (new Date(before.endAt).getTime() <= Date.now()) {
-      throw new UnprocessableError('Cannot publish an event whose end time has passed', 'event_window_invalid');
-    }
-  }
-
-  // Submission target depends on the creator's authority; every other action
-  // has a fixed target in the transition table.
-  const authority =
-    action === 'submit' || APPROVAL_ACTIONS.includes(action)
-      ? await resolveCreatorAuthority(prisma, before)
-      : null;
-  const to = action === 'submit' ? submitTargetForAuthority(authority) : nextStatus(action);
-  const historyMeta = approvalHistoryMeta(action);
-
-  const data = { status: to };
-  const autoApproved = action === 'approve' || (action === 'submit' && to === 'APPROVED');
-  if (autoApproved) {
-    data.approvedById = principal.userId;
-    data.approvedAt = new Date();
-  }
-  if (action === 'publish') data.publishedAt = new Date();
 
   const result = await prisma.$transaction(async (tx) => {
+    // Lock the row first, then read and validate the current state so two
+    // concurrent transitions cannot both pass validation on stale data.
+    await tx.$queryRaw`SELECT id FROM events WHERE id = ${id}::uuid FOR UPDATE`;
+    const before = await tx.event.findUnique({ where: { id }, select: ADMIN_SELECT });
+    if (!before) throw new NotFoundError('Event not found');
+
+    assertCanSee(principal, before, `event:${action}`);
+
+    if (!canTransition(action, before.status)) {
+      throw new ConflictError(
+        `Cannot ${action} an event in ${before.status} status`,
+        'invalid_transition',
+      );
+    }
+
+    // No one may approve or reject their own event — including a Super Admin.
+    if (APPROVAL_ACTIONS.includes(action) && before.createdById === principal.userId) {
+      throw new ForbiddenError('You cannot approve or reject your own event', 'self_approval_forbidden');
+    }
+
+    if (action === 'complete' && new Date(before.endAt).getTime() > Date.now()) {
+      throw new UnprocessableError('Cannot complete an event that has not ended', 'event_not_ended');
+    }
+
+    if (action === 'publish') {
+      const hasFreeTextVenue = Boolean(before.venue);
+      const hasManagedVenue = Boolean(before.venueId);
+      if (!before.title || !before.description || (!hasFreeTextVenue && !hasManagedVenue)) {
+        throw new UnprocessableError('Event is missing required public fields', 'event_incomplete');
+      }
+      if (new Date(before.endAt).getTime() <= Date.now()) {
+        throw new UnprocessableError('Cannot publish an event whose end time has passed', 'event_window_invalid');
+      }
+    }
+
+    // Submission target depends on the creator's authority; every other action
+    // has a fixed target in the transition table.
+    const authority =
+      action === 'submit' || APPROVAL_ACTIONS.includes(action)
+        ? await resolveCreatorAuthority(tx, before)
+        : null;
+    const to = action === 'submit' ? submitTargetForAuthority(authority) : nextStatus(action);
+    const historyMeta = approvalHistoryMeta(action);
+
+    const data = { status: to };
+    const autoApproved = action === 'approve' || (action === 'submit' && to === 'APPROVED');
+    if (autoApproved) {
+      data.approvedById = principal.userId;
+      data.approvedAt = new Date();
+    }
+    if (action === 'publish') data.publishedAt = new Date();
+    if (action === 'cancel') data.registeredCount = 0;
+
+    let cancelledRegistrations = [];
+    if (action === 'cancel') {
+      cancelledRegistrations = await tx.registration.findMany({
+        where: {
+          eventId: id,
+          status: { in: ['PENDING', 'APPROVED', 'CONFIRMED', 'WAITLISTED'] },
+        },
+        select: { id: true, status: true, userId: true },
+      });
+    }
+
     const event = await tx.event.update({ where: { id }, data, select: ADMIN_SELECT });
     await tx.eventStatusHistory.create({
       data: {
@@ -551,6 +755,15 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
       },
     });
 
+    // Managed venue booking follows the event lifecycle automatically:
+    // approved/published events hold their room; cancelled or unapproved events
+    // release it.
+    if (['APPROVED', 'PUBLISHED'].includes(to)) {
+      await syncVenueBookingForEvent(tx, event, { actorId: principal.userId });
+    } else if (action === 'cancel') {
+      await releaseEventVenueBookings(tx, id, { reason: 'Event cancelled' });
+    }
+
     // STATE-TRANSITIONS §1.3 E-6: cancelling an event must invalidate tickets,
     // otherwise a cancelled event still accepts QR check-in.
     let revokedTickets = 0;
@@ -559,12 +772,21 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
         actorId: principal.userId,
         reason: reason ?? 'event_cancelled',
       });
-      // Free the capacity held by active registrations so the numbers reflect
-      // that the event will not run.
-      await tx.registration.updateMany({
-        where: { eventId: id, status: { in: ['PENDING', 'APPROVED', 'CONFIRMED'] } },
-        data: { status: 'CANCELLED', cancelledAt: new Date() },
-      });
+      if (cancelledRegistrations.length > 0) {
+        await tx.registration.updateMany({
+          where: { id: { in: cancelledRegistrations.map((r) => r.id) } },
+          data: { status: 'CANCELLED', cancelledAt: new Date() },
+        });
+        await tx.registrationStatusHistory.createMany({
+          data: cancelledRegistrations.map((r) => ({
+            registrationId: r.id,
+            fromStatus: r.status,
+            toStatus: 'CANCELLED',
+            actorId: principal.userId,
+            reason: reason ?? 'Event cancelled',
+          })),
+        });
+      }
     }
 
     await recordAudit(
@@ -574,7 +796,13 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
         targetType: 'event',
         targetId: id,
         before: { status: before.status },
-        after: { status: to, reason, revokedTickets, ...historyMeta },
+        after: {
+          status: to,
+          reason,
+          revokedTickets,
+          cancelledRegistrations: cancelledRegistrations.length,
+          ...historyMeta,
+        },
         ip,
       },
       tx,
@@ -583,11 +811,7 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
     // Recipients for the cancellation notice, resolved inside the transaction.
     const cancelRecipients =
       action === 'cancel'
-        ? await tx.registration.findMany({
-            where: { eventId: id },
-            select: { userId: true },
-            distinct: ['userId'],
-          })
+        ? [...new Set(cancelledRegistrations.map((r) => r.userId))].map((userId) => ({ userId }))
         : [];
 
     const approval =
@@ -601,6 +825,8 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
       approval,
       creatorId: before.createdById,
       eventTitle: before.title,
+      to,
+      stage: historyMeta.stage,
     };
   });
 
@@ -625,8 +851,8 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
     notifyEventApprovalDecision(result.creatorId, {
       eventId: id,
       eventTitle: result.eventTitle,
-      status: to,
-      stage: historyMeta.stage,
+      status: result.to,
+      stage: result.stage,
       reason,
     }).catch(() => {});
   }
@@ -646,6 +872,17 @@ export async function updateRegistrationWindow(principal, id, input, { ip } = {}
 
   const openAt = input.registrationOpenAt ?? before.registrationOpenAt;
   const closeAt = input.registrationCloseAt;
+
+  if (
+    before.registeredCount > 0 &&
+    (new Date(openAt).getTime() !== new Date(before.registrationOpenAt).getTime() ||
+      new Date(closeAt).getTime() !== new Date(before.registrationCloseAt).getTime())
+  ) {
+    throw new UnprocessableError(
+      'Cannot change the registration window once registrations exist',
+      'event_locked_after_registrations',
+    );
+  }
 
   if (new Date(closeAt).getTime() > new Date(before.startAt).getTime()) {
     throw new UnprocessableError('registrationCloseAt must be on or before the event start', 'event_window_invalid');

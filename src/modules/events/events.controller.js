@@ -4,7 +4,7 @@ import * as service from './events.service.js';
 const actorIp = (req) => ({ ip: req.ip });
 
 export async function listPublic(req, res) {
-  const { data, meta } = await service.listPublicEvents(req.validated.query);
+  const { data, meta } = await service.listPublicEvents(req.validated.query, req.principal ?? null);
   return success(res, { message: 'OK', data, meta });
 }
 
@@ -35,7 +35,7 @@ export async function update(req, res) {
 
 function transition(action) {
   return async (req, res) => {
-    const reason = req.validated.body?.reason ?? null;
+    const reason = req.validated.body?.reason ?? req.validated.body?.note ?? null;
     const event = await service.transitionEvent(req.principal, req.validated.params.id, action, {
       reason,
       ip: req.ip,

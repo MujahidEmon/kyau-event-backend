@@ -40,6 +40,19 @@ registrationsRouter.post(
   controller.cancel,
 );
 
+// Ticket email — resend and preview (owner or staff with event scope).
+registrationsRouter.post(
+  '/:id/ticket/email',
+  validate({ params: registrationIdParamsSchema }),
+  controller.resendTicketEmail,
+);
+
+registrationsRouter.get(
+  '/:id/ticket/email/preview',
+  validate({ params: registrationIdParamsSchema }),
+  controller.previewTicketEmail,
+);
+
 // RG-05 / RG-06 — approve / reject (staff). `scope: any` gates on holding the
 // key; the service performs the event-scope check and returns 404.
 registrationsRouter.post(

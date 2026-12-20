@@ -14,9 +14,10 @@
 
 | Role | Purpose |
 |---|---|
-| **Super Admin** (`SUPER_ADMIN`) | Full system-level administration; departments, users, global settings, roles, permissions; institution-wide events/reports. |
+| **Super Admin** (`SUPER_ADMIN`) | Full system-level administration; departments, users, global settings, roles, permissions; institution-wide events/reports; final event approval and venue approval. |
+| **Admin** (`ADMIN`, global) | Central administration only: creates **university-wide** central events, assigns their event staff, and manages those central events through an automatic event-scoped organizer assignment. Has **no department-event access** and **no registration capability** (registration belongs to the event's assigned staff/HOD and participants). Final approval, venue catalogue/approval, and user/department administration stay with the Super Admin. |
 | **Department Admin / HOD** (`DEPT_ADMIN`) | Manage users/events/reports within an assigned department. **Head of Department is a department-scoped `DEPT_ADMIN`**, not a separate role. Holds the first approval stage (`event:hod_approve` / `event:hod_reject`). |
-| **Faculty** (`FACULTY`) | Create/manage events within the department; manage assigned event registrations, payment configuration, schedules, speakers, committees, attendance. `ORGANIZER` is retained as a **legacy alias** with the same event-authoring grants. |
+| **Faculty** (`FACULTY`) | Create/manage all events in their department (including `department:read` and `event:assign_staff`); manage assigned event registrations, payment configuration, schedules, speakers, committees, attendance. Sensitive edits to approved/published events re-open HOD approval. `ORGANIZER` is retained as a **legacy alias** with the same event-authoring grants. |
 | **Faculty Staff** (`FACULTY_STAFF`) | Participate and take assigned event duties; **cannot create events by default**. Operational rights come only from `event_assignments`. |
 | **Student** (`STUDENT`) | Browse eligible events; register; submit payment evidence; view ticket, attendance, certificates. |
 | **Committee Member** (`COMMITTEE_MEMBER`) | Access only assigned event/committee functions. |

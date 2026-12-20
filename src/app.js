@@ -1,5 +1,6 @@
 import express from 'express';
 import helmet from 'helmet';
+import { createHash } from 'node:crypto';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import pinoHttp from 'pino-http';
@@ -57,12 +58,25 @@ export function createApp() {
     req.path === '/api/v1/openapi.json' ||
     req.path.startsWith('/api/v1/docs');
 
+  // A student dashboard or mobile client makes multiple API calls per screen.
+  // A 100/15min global budget exhausts after a few navigations. Keep a sane
+  // floor, and key authenticated traffic per bearer token so users behind the
+  // same campus NAT do not share one bucket.
+  const globalKeyGenerator = (req) => {
+    const header = req.headers.authorization;
+    if (typeof header === 'string' && header.startsWith('Bearer ')) {
+      return `user:${createHash('sha256').update(header.slice(7)).digest('hex').slice(0, 24)}`;
+    }
+    return req.ip;
+  };
+
   app.use(
     rateLimit({
       windowMs: env.rateLimit.windowMs,
-      max: env.isProduction ? env.rateLimit.max : Math.max(env.rateLimit.max, 5000),
+      max: env.isProduction ? Math.max(env.rateLimit.max, 2000) : Math.max(env.rateLimit.max, 5000),
       standardHeaders: 'draft-7',
       legacyHeaders: false,
+      keyGenerator: globalKeyGenerator,
       skip: isProbeOrDocs,
       handler: (req, res) => {
         res.status(429).json({

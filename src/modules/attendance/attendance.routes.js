@@ -9,6 +9,7 @@ import {
   listAttendanceQuerySchema,
   eventIdParamsSchema,
   attendanceIdParamsSchema,
+  attendanceLookupQuerySchema,
 } from './attendance.validation.js';
 import * as controller from './attendance.controller.js';
 
@@ -31,6 +32,14 @@ eventAttendanceRouter.post(
   validate({ params: eventIdParamsSchema, body: manualCheckinSchema }),
   policy('attendance:manual_checkin', { scope: 'any' }),
   controller.manualCheckin,
+);
+
+// AT-03a — minimal participant lookup for manual check-in
+eventAttendanceRouter.get(
+  '/:eventId/attendance/lookup',
+  validate({ params: eventIdParamsSchema, query: attendanceLookupQuerySchema }),
+  policy('attendance:manual_checkin', { scope: 'any' }),
+  controller.lookupParticipants,
 );
 
 // AT-03 — attendance list

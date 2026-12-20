@@ -12,7 +12,7 @@ import request from 'supertest';
  *   - Only an APPROVED allocation makes the room show as booked.
  *   - Overlapping approved bookings of one room are impossible.
  */
-const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || '';
+const dbUrl = process.env.TEST_DATABASE_URL || '';
 const suite = dbUrl ? describe : describe.skip;
 
 let app;
@@ -392,7 +392,7 @@ suite('Venues & room allocation (real DB)', () => {
   });
 
   // ------------------------------------------------------------- PUBLISH
-  it('publishing is blocked while the requested venue is unapproved', async () => {
+  it('approving an event automatically books its managed venue and allows publishing', async () => {
     const su = await helpers.token(ids.su);
     const venue = await createVenue(su, { name: 'VEN Publish Room', departmentId: ids.d1 });
     const start = new Date(Date.now() + 40 * 864e5);
@@ -407,10 +407,14 @@ suite('Venues & room allocation (real DB)', () => {
 
     await driveToApproved(eventId);
 
+    // Approval books the managed venue automatically.
+    const booked = await request(app).get(`/api/v1/venues/${venue.body.data.id}`).set(auth(su));
+    expect(booked.body.data.nextBooking?.eventId).toBe(eventId);
+
     const hod = await helpers.token(ids.hodA);
     const res = await request(app).post(`/api/v1/events/${eventId}/publish`).set(auth(hod));
-    expect(res.status).toBe(422);
-    expect(res.body.code).toBe('venue_not_approved');
+    expect(res.status).toBe(200);
+    expect(res.body.data.status).toBe('PUBLISHED');
   });
 
   it('an event can still be published with a free-text venue only', async () => {

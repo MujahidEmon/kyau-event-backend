@@ -7,6 +7,7 @@ import {
   updateVenueSchema,
   listVenuesQuerySchema,
   venueIdParamsSchema,
+  venueScheduleQuerySchema,
   createAllocationSchema,
   rejectAllocationSchema,
   cancelAllocationSchema,
@@ -67,7 +68,7 @@ venuesRouter.get(
 venuesRouter.get(
   '/:id/schedule',
   policy('venue:read', { scope: 'any' }),
-  validate({ params: venueIdParamsSchema }),
+  validate({ params: venueIdParamsSchema, query: venueScheduleQuerySchema }),
   controller.venueSchedule,
 );
 

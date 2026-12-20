@@ -56,16 +56,37 @@ export const updateMethodAccountSchema = methodAccountSchema.partial().strict().
 
 export const submitPaymentSchema = z
   .object({
-    method: z.enum(PAYMENT_METHODS),
+    method: z.enum(PAYMENT_METHODS).optional(),
     amount: positiveMoney,
     senderAccount: z.string().trim().min(4).max(60).optional(),
     receiverAccount: z.string().trim().min(4).max(60).optional(),
-    reference: z.string().trim().min(4).max(80),
+    reference: z.string().trim().min(4).max(80).optional(),
     paidAt: isoDate.optional(),
     proofMediaId: z.string().uuid().optional(),
     note: z.string().trim().max(500).optional(),
+    // Manual-payment flow: the participant sends payment details as a message
+    // (guided by the event's payment instructions). When present, a structured
+    // reference is optional and the backend records it as the submission note.
+    paymentInfo: z.string().trim().min(3).max(2000).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.paymentInfo) return;
+    if (!data.method) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['method'],
+        message: 'Payment method is required',
+      });
+    }
+    if (!data.reference) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['reference'],
+        message: 'Transaction reference is required',
+      });
+    }
+  });
 
 export const submissionNoteSchema = z.object({ note: z.string().trim().min(1).max(500) }).strict();
 
@@ -79,7 +100,7 @@ export const configAccountParamsSchema = z.object({
 
 export const listSubmissionsQuerySchema = paginationQuerySchema.extend({
   status: z
-    .enum(['UNPAID', 'WAIVED', 'SUBMITTED', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'RESUBMISSION_REQUIRED', 'REFUNDED'])
+    .enum(['UNPAID', 'WAIVED', 'SUBMITTED', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'RESUBMISSION_REQUIRED'])
     .optional(),
   method: z.enum(PAYMENT_METHODS).optional(),
   q: z.string().trim().max(120).optional(),

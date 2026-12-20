@@ -57,3 +57,13 @@ export async function listRoles(req, res) {
   const roles = await service.listUserRoles(req.principal, req.validated.params.id);
   return success(res, { message: 'OK', data: roles });
 }
+
+export async function myAssignments(req, res) {
+  const assignments = await service.listMyAssignments(req.auth.userId);
+  return success(res, { message: 'OK', data: assignments });
+}
+
+export async function roleCatalog(_req, res) {
+  const roles = await service.listRoleCatalog();
+  return success(res, { message: 'OK', data: roles });
+}

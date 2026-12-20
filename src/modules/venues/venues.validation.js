@@ -46,6 +46,13 @@ export const listVenuesQuerySchema = paginationQuerySchema.extend({
 
 export const venueIdParamsSchema = z.object({ id: z.string().uuid() });
 
+export const venueScheduleQuerySchema = z
+  .object({
+    from: isoDate.optional(),
+    to: isoDate.optional(),
+  })
+  .strict();
+
 // ---------------------------------------------------------------------------
 // Allocation requests
 // ---------------------------------------------------------------------------

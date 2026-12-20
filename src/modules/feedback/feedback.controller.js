@@ -2,7 +2,7 @@ import { success, created } from '../../utils/response.js';
 import * as service from './feedback.service.js';
 
 export async function getForm(req, res) {
-  const data = await service.getForm(req.validated.params.eventId);
+  const data = await service.getForm(req.principal, req.validated.params.eventId);
   return success(res, { message: 'OK', data });
 }
 

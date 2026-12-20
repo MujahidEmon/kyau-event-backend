@@ -2,6 +2,7 @@ import { getPrisma } from '../../config/prisma.js';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../utils/app-error.js';
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
+import { notifyEventAssignment } from '../notifications/notifications.service.js';
 
 const SORTABLE_TASKS = ['createdAt', 'dueAt', 'status', 'title'];
 
@@ -50,6 +51,7 @@ function hasEventGrant(principal, eventId, key) {
  */
 function canManageEvent(principal, event) {
   if (principal.isSuperAdmin) return true;
+  if (principal.globalPermissions.has('committee:manage') || principal.globalPermissions.has('*')) return true;
   return (
     hasEventGrant(principal, event.id, 'committee:manage') ||
     hasDeptGrant(principal, event.departmentId, 'committee:manage')
@@ -59,6 +61,7 @@ function canManageEvent(principal, event) {
 /** Can the caller manage tasks across the event? */
 function canManageTasks(principal, event) {
   if (principal.isSuperAdmin) return true;
+  if (principal.globalPermissions.has('committee:manage_tasks') || principal.globalPermissions.has('*')) return true;
   return (
     hasEventGrant(principal, event.id, 'committee:manage_tasks') ||
     hasDeptGrant(principal, event.departmentId, 'committee:manage_tasks')
@@ -219,8 +222,8 @@ export async function addMember(principal, committeeId, input, { ip = null } = {
   });
   if (existing) throw new ConflictError('User is already a member of this committee', 'member_exists');
 
-  return prisma.$transaction(async (tx) => {
-    const member = await tx.committeeMember.create({
+  const member = await prisma.$transaction(async (tx) => {
+    const created = await tx.committeeMember.create({
       data: { committeeId, userId: input.userId, roleInCommittee: input.roleInCommittee },
       select: { id: true, roleInCommittee: true, user: { select: { id: true, fullName: true } } },
     });
@@ -235,8 +238,17 @@ export async function addMember(principal, committeeId, input, { ip = null } = {
       },
       tx,
     );
-    return member;
+    return created;
   });
+
+  if (input.userId !== principal.userId) {
+    notifyEventAssignment(input.userId, {
+      eventId: committee.eventId,
+      eventTitle: committee.event.title,
+      roleLabel: `${committee.name ?? committee.type} committee (${input.roleInCommittee})`,
+    }).catch(() => {});
+  }
+  return member;
 }
 
 export async function removeMember(principal, committeeId, userId, { ip = null } = {}) {

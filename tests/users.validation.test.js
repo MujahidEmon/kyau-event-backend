@@ -45,6 +45,14 @@ describe('protected-field rejection (mass assignment)', () => {
     const res = updateMeSchema.safeParse({ fullName: 'Ali Rahman', phone: '+8801700000000' });
     expect(res.success).toBe(true);
   });
+
+  it('accepts email and a clearable phone', () => {
+    const res = updateMeSchema.safeParse({ email: 'ali@kyau.edu.bd', phone: null });
+    expect(res.success).toBe(true);
+    expect(res.data.phone).toBeNull();
+    expect(updateMeSchema.safeParse({ phone: '' }).data.phone).toBeNull();
+    expect(updateMeSchema.safeParse({ email: 'not-an-email' }).success).toBe(false);
+  });
 });
 
 describe('createUserSchema', () => {

@@ -68,6 +68,8 @@ export async function participantsCsv(req, res) {
     page: 1,
     limit: EXPORT_CAP,
     status: req.validated.query.status,
+    paymentStatus: req.validated.query.paymentStatus,
+    q: req.validated.query.q,
   });
 
   const truncated = meta.total > data.length;

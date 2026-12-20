@@ -5,11 +5,14 @@ import {
   ForbiddenError,
   NotFoundError,
   UnauthorizedError,
+  ValidationError,
 } from '../../utils/app-error.js';
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
 import { hashPassword } from '../../utils/password.js';
 import { generateOpaqueToken, hashToken } from '../../utils/crypto.js';
 import { ROLE_DEFINITIONS } from '../access-control/permissions.constants.js';
+import { can } from '../access-control/access-control.service.js';
+import { listMyAssignmentsForUser } from '../events/assignments.service.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
 
 const SORTABLE = ['fullName', 'email', 'createdAt', 'status'];
@@ -33,14 +36,16 @@ const PUBLIC_SELECT = {
 // Self/detail projections may include the phone number.
 const SELF_SELECT = { ...PUBLIC_SELECT, phone: true };
 
-/**
- * The department scope to constrain a caller to, or null for global.
- * A Dept Admin is confined to their own department (no cross-department access).
- */
-function callerScope(principal) {
+/** Departments in which the caller holds a specific permission key. */
+function departmentsFor(principal, key) {
   if (!principal) return [];
-  if (principal.isSuperAdmin) return null;
-  return [...principal.departmentPermissions.keys()];
+  return [...principal.departmentPermissions.entries()]
+    .filter(([, granted]) => granted.has(key) || granted.has('*'))
+    .map(([id]) => id);
+}
+
+function hasGlobal(principal, key) {
+  return principal.globalPermissions.has(key) || principal.globalPermissions.has('*');
 }
 
 function serializeUser(user) {
@@ -75,14 +80,38 @@ export async function updateMe(userId, input, { ip } = {}) {
   const before = await prisma.user.findUnique({ where: { id: userId }, select: SELF_SELECT });
   if (!before) throw new UnauthorizedError();
 
-  return prisma.$transaction(async (tx) => {
-    const user = await tx.user.update({ where: { id: userId }, data: input, select: SELF_SELECT });
-    await recordAudit(
-      { actorId: userId, action: 'user.update_self', targetType: 'user', targetId: userId, before: serializeUser(before), after: serializeUser(user), ip },
-      tx,
-    );
-    return serializeUser(user);
-  });
+  const data = { ...input };
+  if (data.email !== undefined) data.email = data.email.toLowerCase();
+
+  if (data.email && data.email !== before.email) {
+    const clash = await prisma.user.findFirst({
+      where: { email: data.email, id: { not: userId } },
+      select: { id: true },
+    });
+    if (clash) {
+      throw new ConflictError('That email is already in use', 'email_in_use');
+    }
+  }
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const user = await tx.user.update({ where: { id: userId }, data, select: SELF_SELECT });
+      await recordAudit(
+        { actorId: userId, action: 'user.update_self', targetType: 'user', targetId: userId, before: serializeUser(before), after: serializeUser(user), ip },
+        tx,
+      );
+      return serializeUser(user);
+    });
+  } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target ?? '');
+      if (target.includes('email')) {
+        throw new ConflictError('That email is already in use', 'email_in_use');
+      }
+      throw new ConflictError('That identifier is already in use', 'user_exists');
+    }
+    throw err;
+  }
 }
 
 /**
@@ -95,22 +124,24 @@ export async function listUsers(query, principal) {
   const { page, limit, skip, take } = getPagination(query);
   const orderBy = buildOrderBy(query.sort, SORTABLE, { defaultSort: 'fullName' }) ?? [{ fullName: 'asc' }];
 
-  const scope = callerScope(principal);
-  if (scope !== null && scope.length === 0) {
-    throw new ForbiddenError();
-  }
-
-  if (scope !== null) {
-    if (query.departmentId && !scope.includes(query.departmentId)) {
+  let allowedDepartments = null;
+  if (!principal.isSuperAdmin && !hasGlobal(principal, 'user:read_dept')) {
+    allowedDepartments = departmentsFor(principal, 'user:read_dept');
+    if (allowedDepartments.length === 0) {
       throw new ForbiddenError();
     }
-    if (!query.departmentId && scope.length === 1) {
-      query = { ...query, departmentId: scope[0] };
+    if (query.departmentId) {
+      if (!allowedDepartments.includes(query.departmentId)) {
+        throw new ForbiddenError();
+      }
+    } else if (allowedDepartments.length === 1) {
+      query = { ...query, departmentId: allowedDepartments[0] };
     }
   }
 
   const where = {};
   if (query.departmentId) where.departmentId = query.departmentId;
+  else if (allowedDepartments) where.departmentId = { in: allowedDepartments };
   if (query.status) where.status = query.status;
   if (query.q) {
     where.OR = [
@@ -120,7 +151,6 @@ export async function listUsers(query, principal) {
     ];
   }
   if (query.role) where.userRoles = { some: { role: { name: query.role } } };
-  if (scope !== null && scope.length > 1) where.departmentId = { in: scope };
 
   const [total, rows] = await prisma.$transaction([
     prisma.user.count({ where }),
@@ -130,12 +160,23 @@ export async function listUsers(query, principal) {
   return { data: rows.map(serializeUser), meta: buildPaginationMeta({ page, limit, total }) };
 }
 
-function assertCanAccessUser(principal, user) {
+function assertCanAccessUser(principal, user, permission = 'user:read_dept') {
   if (principal.isSuperAdmin) return;
-  const scope = callerScope(principal) ?? [];
-  if (!user.departmentId || !scope.includes(user.departmentId)) {
+  if (
+    !user.departmentId ||
+    !can(principal, permission, { departmentId: user.departmentId })
+  ) {
     // 404 (not 403) so existence is not disclosed across departments.
     throw new NotFoundError('User not found');
+  }
+}
+
+/** Non-super-admins may not manage global admins, department admins or peers. */
+function assertCanManageHigherRole(principal, target) {
+  if (principal.isSuperAdmin) return;
+  const roleNames = (target.userRoles ?? []).map((ur) => ur.role?.name).filter(Boolean);
+  if (roleNames.some((name) => ['SUPER_ADMIN', 'ADMIN', 'DEPT_ADMIN'].includes(name))) {
+    throw new ForbiddenError('Cannot modify a user with equal or higher privileges');
   }
 }
 
@@ -143,7 +184,7 @@ export async function getUser(principal, id) {
   const prisma = getPrisma();
   const user = await prisma.user.findUnique({ where: { id }, select: PUBLIC_SELECT });
   if (!user) throw new NotFoundError('User not found');
-  assertCanAccessUser(principal, user);
+  assertCanAccessUser(principal, user, 'user:read_dept');
   return serializeUser(user);
 }
 
@@ -158,9 +199,16 @@ export async function getUser(principal, id) {
 export async function createUser(principal, input, { ip } = {}) {
   const prisma = getPrisma();
 
-  const scope = callerScope(principal);
-  if (scope !== null && input.departmentId && !scope.includes(input.departmentId)) {
+  if (!principal.isSuperAdmin && (!input.departmentId || !can(principal, 'user:create', { departmentId: input.departmentId }))) {
     throw new ForbiddenError();
+  }
+
+  const uniqueRoleIds = [...new Set(input.roleIds ?? [])];
+  const requestedRoles = uniqueRoleIds.length ? await assertCanGrantRoles(principal, uniqueRoleIds) : [];
+  if (uniqueRoleIds.length && requestedRoles.length !== uniqueRoleIds.length) {
+    throw new ValidationError([
+      { field: 'roleIds', code: 'unknown_role', message: 'One or more role ids do not exist' },
+    ]);
   }
 
   const clash = await prisma.user.findFirst({
@@ -174,10 +222,6 @@ export async function createUser(principal, input, { ip } = {}) {
   });
   if (clash) {
     throw new ConflictError('A user with that email or studentId already exists', 'user_exists');
-  }
-
-  if (input.roleIds?.length) {
-    await assertCanGrantRoles(principal, input.roleIds);
   }
 
   // Admin-provisioned accounts get a random initial password that is shown once
@@ -196,23 +240,28 @@ export async function createUser(principal, input, { ip } = {}) {
         passwordHash,
         status: 'ACTIVE',
       },
-      select: PUBLIC_SELECT,
+      select: { id: true },
     });
 
-    if (input.roleIds?.length) {
-      const valid = await tx.role.findMany({ where: { id: { in: input.roleIds } }, select: { id: true } });
+    if (requestedRoles.length) {
       await tx.userRole.createMany({
-        data: valid.map((r) => ({ userId: user.id, roleId: r.id, departmentId: input.departmentId ?? null, assignedById: principal.userId })),
+        data: requestedRoles.map((role) => ({
+          userId: user.id,
+          roleId: role.id,
+          departmentId: input.departmentId ?? null,
+          assignedById: principal.userId,
+        })),
         skipDuplicates: true,
       });
     }
 
+    const full = await tx.user.findUnique({ where: { id: user.id }, select: PUBLIC_SELECT });
     await recordAudit(
-      { actorId: principal.userId, action: 'user.create', targetType: 'user', targetId: user.id, after: serializeUser(user), ip },
+      { actorId: principal.userId, action: 'user.create', targetType: 'user', targetId: full.id, after: serializeUser(full), ip },
       tx,
     );
 
-    return user;
+    return full;
   });
 
   return { user: serializeUser(created), initialPassword };
@@ -238,7 +287,8 @@ export async function updateUser(principal, id, input, { ip } = {}) {
   const prisma = getPrisma();
   const before = await prisma.user.findUnique({ where: { id }, select: PUBLIC_SELECT });
   if (!before) throw new NotFoundError('User not found');
-  assertCanAccessUser(principal, before);
+  assertCanAccessUser(principal, before, 'user:update');
+  assertCanManageHigherRole(principal, before);
 
   return prisma.$transaction(async (tx) => {
     const user = await tx.user.update({ where: { id }, data: input, select: PUBLIC_SELECT });
@@ -262,13 +312,11 @@ export async function updateUserStatus(principal, id, status, { ip } = {}) {
     select: { ...PUBLIC_SELECT, tokenVersion: true },
   });
   if (!before) throw new NotFoundError('User not found');
-  assertCanAccessUser(principal, before);
+  assertCanAccessUser(principal, before, 'user:deactivate');
+  assertCanManageHigherRole(principal, before);
 
-  if (!principal.isSuperAdmin) {
-    const targetRoles = before.userRoles.map((ur) => ur.role.name);
-    if (targetRoles.some((name) => ['SUPER_ADMIN'].includes(name))) {
-      throw new ForbiddenError('Cannot change the status of a Super Admin');
-    }
+  if (id === principal.userId && status === 'INACTIVE') {
+    throw new ForbiddenError('You cannot deactivate your own account');
   }
 
   if (before.status === status) return serializeUser(before);
@@ -299,7 +347,7 @@ export async function assignRole(principal, id, input, { ip } = {}) {
   const prisma = getPrisma();
   const user = await prisma.user.findUnique({ where: { id }, select: { id: true, departmentId: true } });
   if (!user) throw new NotFoundError('User not found');
-  assertCanAccessUser(principal, user);
+  assertCanAccessUser(principal, user, 'user:assign_role');
 
   const role = await prisma.role.findUnique({ where: { id: input.roleId } });
   if (!role) throw new NotFoundError('Role not found');
@@ -309,9 +357,10 @@ export async function assignRole(principal, id, input, { ip } = {}) {
 
   if (!principal.isSuperAdmin) {
     if (def.scope === 'GLOBAL') throw new ForbiddenError('Cannot assign a global role');
-    const scope = callerScope(principal) ?? [];
     const deptId = input.departmentId ?? user.departmentId;
-    if (!deptId || !scope.includes(deptId)) throw new ForbiddenError();
+    if (!deptId || !can(principal, 'user:assign_role', { departmentId: deptId })) {
+      throw new ForbiddenError();
+    }
   }
 
   if (user.id === principal.userId && def.scope === 'GLOBAL') {
@@ -341,7 +390,7 @@ export async function revokeRole(principal, id, roleId, { ip } = {}) {
   const prisma = getPrisma();
   const user = await prisma.user.findUnique({ where: { id }, select: { id: true, departmentId: true } });
   if (!user) throw new NotFoundError('User not found');
-  assertCanAccessUser(principal, user);
+  assertCanAccessUser(principal, user, 'user:assign_role');
 
   const assignment = await prisma.userRole.findFirst({ where: { userId: id, roleId } });
   if (!assignment) throw new NotFoundError('Role assignment not found');
@@ -362,12 +411,31 @@ export async function listUserRoles(principal, id) {
   const prisma = getPrisma();
   const user = await prisma.user.findUnique({ where: { id }, select: { id: true, departmentId: true } });
   if (!user) throw new NotFoundError('User not found');
-  assertCanAccessUser(principal, user);
+  assertCanAccessUser(principal, user, 'user:read_dept');
   const roles = await prisma.userRole.findMany({
     where: { userId: id },
     select: { role: { select: { id: true, name: true, scopeType: true } }, departmentId: true },
   });
   return roles.map((ur) => ({ ...ur.role, departmentId: ur.departmentId }));
+}
+
+/** Roles available for granting, with stable ids and scopes. */
+export async function listRoleCatalog() {
+  const prisma = getPrisma();
+  const rows = await prisma.role.findMany({
+    orderBy: [{ name: 'asc' }],
+    select: { id: true, name: true, scopeType: true, description: true },
+  });
+  // Role scope is defined by ROLE_DEFINITIONS, not legacy DB rows.
+  return rows.map((role) => ({
+    ...role,
+    scopeType: ROLE_DEFINITIONS[role.name]?.scope ?? role.scopeType,
+  }));
+}
+
+/** The caller's own event assignments with event summaries. */
+export function listMyAssignments(userId) {
+  return listMyAssignmentsForUser(userId);
 }
 
 /**
@@ -381,7 +449,8 @@ export async function createPasswordReset(principal, id, { ip } = {}) {
   const prisma = getPrisma();
   const user = await prisma.user.findUnique({ where: { id }, select: PUBLIC_SELECT });
   if (!user) throw new NotFoundError('User not found');
-  assertCanAccessUser(principal, user);
+  assertCanAccessUser(principal, user, 'user:update');
+  assertCanManageHigherRole(principal, user);
 
   const token = generateOpaqueToken(32);
   const tokenHash = hashToken(token);

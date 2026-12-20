@@ -33,6 +33,7 @@ async function assertTourEvent(prisma, eventId) {
 
 function canManage(principal, event) {
   if (principal.isSuperAdmin) return true;
+  if (principal.globalPermissions.has('event:update') || principal.globalPermissions.has('*')) return true;
   const ev = principal.eventPermissions.get(event.id);
   if (ev && (ev.has('event:update') || ev.has('*'))) return true;
   const dept = principal.departmentPermissions.get(event.departmentId);
@@ -58,6 +59,7 @@ const TOUR_SELECT = {
 
 function serializeTour(tour) {
   return {
+    id: tour.id,
     eventId: tour.eventId,
     destination: tour.destination,
     description: tour.description,
@@ -84,7 +86,13 @@ export async function getTour(principal, eventId) {
   if (!principal.isSuperAdmin && !canManage(principal, event)) {
     const ev = principal.eventPermissions.get(eventId);
     const dept = principal.departmentPermissions.get(event.departmentId);
+    const globalRead =
+      principal.globalPermissions.has('event:read_any') ||
+      principal.globalPermissions.has('event:read_dept') ||
+      principal.globalPermissions.has('event:read_assigned') ||
+      principal.globalPermissions.has('*');
     const canRead =
+      globalRead ||
       (ev && (ev.has('event:read_assigned') || ev.has('*'))) ||
       (dept && (dept.has('event:read_dept') || dept.has('*')));
     if (!canRead) throw new NotFoundError('Tour details not found');

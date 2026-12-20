@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 
-const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || '';
+const dbUrl = process.env.TEST_DATABASE_URL || '';
 const suite = dbUrl ? describe : describe.skip;
 
 let app;
@@ -199,6 +199,34 @@ suite('Registrations integration (real DB)', () => {
     const event = await makeEvent({ audience: 'DEPARTMENT' });
     const res = await registerAs(ids.outsider, event.id);
     expect(res.status).toBe(403);
+  });
+
+  it('hides a department-only event from other departments and anonymous discovery', async () => {
+    const event = await makeEvent({ audience: 'DEPARTMENT' });
+
+    const member = await helpers.token(ids.s1); // department 1
+    const outsider = await helpers.token(ids.outsider); // department 2
+
+    const memberDetail = await request(app).get(`/api/v1/events/${event.id}`).set('Authorization', `Bearer ${member}`);
+    expect(memberDetail.status).toBe(200);
+
+    const outsiderDetail = await request(app).get(`/api/v1/events/${event.id}`).set('Authorization', `Bearer ${outsider}`);
+    expect(outsiderDetail.status).toBe(404);
+
+    const anonymousDetail = await request(app).get(`/api/v1/events/${event.id}`);
+    expect(anonymousDetail.status).toBe(404);
+
+    const memberList = await request(app).get('/api/v1/events').query({ q: event.title }).set('Authorization', `Bearer ${member}`);
+    expect(memberList.status).toBe(200);
+    expect(memberList.body.data.some((row) => row.id === event.id)).toBe(true);
+
+    const outsiderList = await request(app).get('/api/v1/events').query({ q: event.title }).set('Authorization', `Bearer ${outsider}`);
+    expect(outsiderList.status).toBe(200);
+    expect(outsiderList.body.data.some((row) => row.id === event.id)).toBe(false);
+
+    const anonymousList = await request(app).get('/api/v1/events').query({ q: event.title });
+    expect(anonymousList.status).toBe(200);
+    expect(anonymousList.body.data.some((row) => row.id === event.id)).toBe(false);
   });
 
   it('enforces capacity (409) at the boundary', async () => {
@@ -427,5 +455,70 @@ suite('Registrations integration (real DB)', () => {
     const res = await request(app).get('/api/v1/registrations/me').set('Authorization', `Bearer ${token}`);
     expect(res.status).toBe(200);
     expect(res.body.data.every((r) => r.userId === ids.s2)).toBe(true);
+  });
+
+  it('replays a completed registration for the same Idempotency-Key', async () => {
+    const event = await makeEvent();
+    const token = await helpers.token(ids.s1);
+    const key = `rg-idem-${Date.now()}`;
+    const send = (body) =>
+      request(app)
+        .post(`/api/v1/events/${event.id}/registrations`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('Idempotency-Key', key)
+        .send(body);
+
+    const first = await send({});
+    expect(first.status).toBe(201);
+    const replay = await send({});
+    expect(replay.status).toBe(201);
+    expect(replay.body.data.id).toBe(first.body.data.id);
+
+    const conflict = await send({
+      answers: [],
+      documentMediaIds: ['11111111-1111-4111-8111-111111111111'],
+    });
+    expect(conflict.status).toBe(409);
+    expect(conflict.body.code).toBe('idempotency_key_conflict');
+  });
+
+  it('a waitlisted participant can cancel without changing capacity', async () => {
+    const event = await makeEvent({ capacity: 1, allowWaitlist: true, requiresApproval: false });
+    await registerAs(ids.s1, event.id);
+    const waiting = await registerAs(ids.s2, event.id);
+    expect(waiting.body.data.status).toBe('WAITLISTED');
+
+    const token = await helpers.token(ids.s2);
+    const cancel = await request(app)
+      .post(`/api/v1/registrations/${waiting.body.data.id}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({});
+    expect(cancel.status).toBe(200);
+    expect(cancel.body.data.status).toBe('CANCELLED');
+
+    const row = await prisma.event.findUnique({ where: { id: event.id } });
+    expect(row.registeredCount).toBe(1);
+  });
+
+  it('enforces required checkbox and file-answer semantics', async () => {
+    const event = await makeEvent({ requiresApproval: false });
+    const staffToken = await helpers.token(ids.deptAdmin);
+    const checkbox = await request(app)
+      .post(`/api/v1/events/${event.id}/registration-form-fields`)
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({ label: 'Accept rules', fieldType: 'CHECKBOX', isRequired: true });
+    expect(checkbox.status).toBe(201);
+
+    const refused = await registerAs(ids.s1, event.id, {
+      answers: [{ formFieldId: checkbox.body.data.id, value: 'false' }],
+    });
+    expect(refused.status).toBe(422);
+    expect(refused.body.code).toBe('invalid_form');
+    expect(Array.isArray(refused.body.errors)).toBe(true);
+
+    const accepted = await registerAs(ids.s1, event.id, {
+      answers: [{ formFieldId: checkbox.body.data.id, value: 'true' }],
+    });
+    expect(accepted.status).toBe(201);
   });
 });

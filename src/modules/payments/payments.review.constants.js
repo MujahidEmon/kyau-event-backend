@@ -12,7 +12,6 @@ export const PAYMENT_STATUSES = Object.freeze([
   'VERIFIED',
   'REJECTED',
   'RESUBMISSION_REQUIRED',
-  'REFUNDED',
 ]);
 
 /** action → { from: string[], to: string } (registration-level payment status) */
@@ -21,7 +20,6 @@ export const PAYMENT_TRANSITIONS = Object.freeze({
   verify: { from: ['SUBMITTED', 'UNDER_REVIEW'], to: 'VERIFIED' },
   reject: { from: ['SUBMITTED', 'UNDER_REVIEW'], to: 'REJECTED' },
   requestResubmission: { from: ['SUBMITTED', 'UNDER_REVIEW'], to: 'RESUBMISSION_REQUIRED' },
-  refund: { from: ['VERIFIED', 'REFUNDED'], to: 'REFUNDED' },
 });
 
 export function canPaymentTransition(action, fromStatus) {
@@ -41,4 +39,4 @@ export const DECISION_ACTION = Object.freeze({
 });
 
 /** Statuses that are final for review purposes (no further decisions). */
-export const REVIEW_SETTLED_STATUSES = Object.freeze(['VERIFIED', 'REFUNDED']);
+export const REVIEW_SETTLED_STATUSES = Object.freeze(['VERIFIED']);

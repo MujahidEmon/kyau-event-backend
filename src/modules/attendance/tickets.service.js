@@ -1,4 +1,6 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { getPrisma } from '../../config/prisma.js';
+import { env } from '../../config/env.js';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../utils/app-error.js';
 import { generateOpaqueToken, hashToken } from '../../utils/crypto.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
@@ -17,6 +19,51 @@ import { recordAudit } from '../audit-logs/audit.service.js';
 /** The opaque payload placed in the QR code. Never personal data. */
 function buildQrPayload(rawToken) {
   return rawToken;
+}
+
+// ---------------------------------------------------------------------------
+// Stable email QR tokens
+// ---------------------------------------------------------------------------
+//
+// Dashboard ticket fetches rotate the random `tokenHash` so screenshots stop
+// working. Emails need a QR that stays valid even after the student opens the
+// dashboard, so email QR codes carry a signed token bound to the ticket row
+// (`ticketId` + `issuedAt`) instead of the rotating token hash. Reissue/revoke
+// still invalidates it because the ticket row is revoked or replaced.
+
+const EMAIL_QR_VERSION = 't1';
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function emailQrSecret() {
+  return env.JWT_ACCESS_SECRET || 'kyau-dev-ticket-qr-secret';
+}
+
+function signEmailQrPayload(payload) {
+  return createHmac('sha256', emailQrSecret()).update(payload).digest('base64url');
+}
+
+/** Deterministic, signed QR token for a ticket (safe to email/preview). */
+export function emailQrTokenForTicket(ticket) {
+  const issuedAtMs = new Date(ticket.issuedAt).getTime();
+  const payload = `${EMAIL_QR_VERSION}.${ticket.id}.${issuedAtMs}`;
+  return `${payload}.${signEmailQrPayload(payload)}`;
+}
+
+/** Verify an email QR token; returns `{ ticketId, issuedAtMs }` or null. */
+export function parseEmailQrToken(rawToken) {
+  if (typeof rawToken !== 'string') return null;
+  const parts = rawToken.split('.');
+  if (parts.length !== 4 || parts[0] !== EMAIL_QR_VERSION) return null;
+  const [, ticketId, issuedAtRaw, signature] = parts;
+  if (!UUID_PATTERN.test(ticketId) || !/^\d+$/.test(issuedAtRaw) || !signature) return null;
+  const payload = `${EMAIL_QR_VERSION}.${ticketId}.${issuedAtRaw}`;
+  const expected = signEmailQrPayload(payload);
+  const a = Buffer.from(signature);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  const issuedAtMs = Number(issuedAtRaw);
+  if (!Number.isSafeInteger(issuedAtMs)) return null;
+  return { ticketId, issuedAtMs };
 }
 
 function toOwnerView(ticket, rawToken) {
@@ -64,19 +111,45 @@ export async function issueTicket(prisma, registrationId, { actorId = null, ip =
     );
   }
 
+  // A participant who has already checked in must not receive a fresh ACTIVE
+  // ticket (e.g. via email resend or dashboard ticket retrieval).
+  const attendance = await prisma.attendanceRecord.findUnique({
+    where: { registrationId },
+    select: { id: true },
+  });
+  if (attendance) {
+    throw new ConflictError('Participant has already checked in', 'ticket_already_used');
+  }
+
   const rawToken = generateOpaqueToken(32); // 256-bit
   const tokenHash = hashToken(rawToken);
 
-  const ticket = await prisma.ticket.create({
-    data: {
-      registrationId,
-      eventId: registration.eventId,
-      tokenHash,
-      status: 'ACTIVE',
-      issuedAt: new Date(),
-      reissuedFromId,
-    },
-  });
+  let ticket;
+  try {
+    ticket = await prisma.ticket.create({
+      data: {
+        registrationId,
+        eventId: registration.eventId,
+        tokenHash,
+        status: 'ACTIVE',
+        issuedAt: new Date(),
+        reissuedFromId,
+      },
+    });
+  } catch (err) {
+    if (err?.code !== 'P2002') throw err;
+    // A concurrent issue created the active ticket first. Adopt it with this
+    // token instead of failing with a raw unique-constraint error.
+    const existing = await prisma.ticket.findFirst({
+      where: { registrationId, status: 'ACTIVE' },
+      orderBy: { issuedAt: 'desc' },
+    });
+    if (!existing) throw err;
+    ticket = await prisma.ticket.update({
+      where: { id: existing.id },
+      data: { tokenHash },
+    });
+  }
 
   await recordAudit(
     {
@@ -123,12 +196,23 @@ export async function getMyTicket(userId, registrationId) {
   const tokenHash = hashToken(rawToken);
 
   return prisma.$transaction(async (tx) => {
+    const attendance = await tx.attendanceRecord.findUnique({
+      where: { registrationId },
+      select: { id: true },
+    });
+    if (attendance) {
+      throw new ConflictError('Participant has already checked in', 'ticket_already_used');
+    }
+
     const existingActive = await tx.ticket.findFirst({
       where: { registrationId, status: 'ACTIVE' },
       orderBy: { issuedAt: 'desc' },
     });
 
     if (existingActive) {
+      if (existingActive.usedAt) {
+        throw new ConflictError('Ticket has already been used', 'ticket_already_used');
+      }
       const refreshed = await tx.ticket.update({
         where: { id: existingActive.id },
         data: { tokenHash },
@@ -147,10 +231,13 @@ export async function getMyTicket(userId, registrationId) {
  */
 async function rotateTicket(prisma, registration, currentActive, { actorId, ip = null } = {}) {
   return prisma.$transaction(async (tx) => {
-    await tx.ticket.update({
-      where: { id: currentActive.id },
+    const claimed = await tx.ticket.updateMany({
+      where: { id: currentActive.id, status: 'ACTIVE', usedAt: null },
       data: { status: 'REVOKED', revokedAt: new Date() },
     });
+    if (claimed.count === 0) {
+      throw new ConflictError('Ticket is no longer active', 'ticket_revoked');
+    }
     const { ticket, rawToken } = await issueTicket(tx, registration.id, {
       actorId,
       ip,
@@ -165,7 +252,7 @@ export async function reissueTicket(principal, ticketId, { ip = null } = {}) {
   const prisma = getPrisma();
   const ticket = await prisma.ticket.findUnique({
     where: { id: ticketId },
-    select: { id: true, status: true, registrationId: true, eventId: true, event: { select: { departmentId: true } } },
+    select: { id: true, status: true, usedAt: true, registrationId: true, eventId: true, event: { select: { departmentId: true } } },
   });
   if (!ticket) throw new NotFoundError('Ticket not found');
 
@@ -181,6 +268,9 @@ export async function reissueTicket(principal, ticketId, { ip = null } = {}) {
 
   if (ticket.status === 'REVOKED') {
     throw new ConflictError('Ticket is already revoked; request a new ticket instead', 'ticket_revoked');
+  }
+  if (ticket.status === 'USED' || ticket.usedAt) {
+    throw new ConflictError('A ticket that has already been used cannot be reissued', 'ticket_already_used');
   }
 
   const registration = await prisma.registration.findUnique({

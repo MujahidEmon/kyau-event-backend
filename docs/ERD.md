@@ -101,12 +101,12 @@ erDiagram
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
 | id | uuid | PK | |
-| full_name | text | not null | |
-| email | citext | not null, unique | Login identifier candidate `[OPEN D-2]` |
-| student_id | text | unique, nullable | Authoritative identity candidate `[OPEN D-2]` |
-| phone | text | nullable | |
+| full_name | text | not null | Student Name |
+| email | citext | not null, unique | Email (updateable via PATCH /users/me); login identifier candidate `[OPEN D-2]` |
+| student_id | text | unique, nullable | Student Id; authoritative identity candidate `[OPEN D-2]` |
+| contact_no | text | nullable | Contact no (updateable via PATCH /users/me); Prisma field `phone` |
 | password_hash | text | not null | bcrypt/argon2; **never returned** |
-| department_id | uuid | FK → departments, nullable | Students/faculty belong to a department |
+| department_id | uuid | FK → departments, nullable | Student Department |
 | status | user_status | not null default `PENDING` | `PENDING`/`ACTIVE`/`INACTIVE` |
 | token_version | integer | not null default 0 | Bumped to revoke all access tokens |
 | last_login_at | timestamptz | nullable | |

@@ -19,6 +19,7 @@ export const APPROVED_SLUGS = APPROVED_CATEGORIES.map((c) => c.slug);
 
 export const listCategoriesQuerySchema = paginationQuerySchema.extend({
   isActive: z.enum(['true', 'false']).optional(),
+  q: z.string().trim().max(120).optional(),
 });
 
 export const createCategorySchema = z
@@ -52,6 +53,12 @@ export async function listCategories(query) {
   const { page, limit, skip, take } = getPagination(query);
   const where = {};
   if (query.isActive !== undefined) where.isActive = query.isActive === 'true';
+  if (query.q) {
+    where.OR = [
+      { name: { contains: query.q, mode: 'insensitive' } },
+      { slug: { contains: query.q, mode: 'insensitive' } },
+    ];
+  }
 
   const [total, rows] = await prisma.$transaction([
     prisma.eventCategory.count({ where }),

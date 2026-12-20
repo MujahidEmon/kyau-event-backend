@@ -1,7 +1,16 @@
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
 
-if (typeof process.loadEnvFile === 'function' && existsSync('.env')) {
+const runningTests =
+  Boolean(process.env.VITEST) ||
+  process.env.NODE_ENV === 'test' ||
+  String(process.env.npm_lifecycle_event ?? '').startsWith('test');
+
+if (
+  !runningTests &&
+  typeof process.loadEnvFile === 'function' &&
+  existsSync('.env')
+) {
   process.loadEnvFile('.env');
 }
 
@@ -16,6 +25,7 @@ const optionalString = (schema) =>
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(4000),
+  PORT_FALLBACK: z.coerce.number().int().positive().default(4002),
   LOG_LEVEL: z
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),
@@ -53,6 +63,21 @@ const envSchema = z.object({
   // as SKIPPED and logged rather than failing a registration/ticket workflow.
   RESEND_API_KEY: optionalString(z.string().min(8)),
   RESEND_FROM_EMAIL: z.string().default('KYAU Events <onboarding@resend.dev>'),
+
+  // Optional SMTP delivery (e.g. Gmail App Password or Brevo SMTP). When
+  // SMTP_HOST is set it is used instead of Resend and needs no custom domain.
+  SMTP_HOST: optionalString(z.string()),
+  SMTP_PORT: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.coerce.number().int().positive().default(587),
+  ),
+  SMTP_SECURE: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.enum(['true', 'false', '1', '0']).default('false').transform((value) => value === 'true' || value === '1'),
+  ),
+  SMTP_USER: optionalString(z.string()),
+  SMTP_PASS: optionalString(z.string()),
+  SMTP_FROM: optionalString(z.string()),
 
   // Public base URL used in emails and certificate QR links.
   PUBLIC_APP_URL: optionalString(z.string().url()),

@@ -3,7 +3,7 @@ import request from 'supertest';
 
 // Adversarial security probes (Prompt 23). Each test documents an ATTACK and the
 // expected defence. Failures here are real findings.
-const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || '';
+const dbUrl = process.env.TEST_DATABASE_URL || '';
 const suite = dbUrl ? describe : describe.skip;
 
 let app; let prisma; let helpers;

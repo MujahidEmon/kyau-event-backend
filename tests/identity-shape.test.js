@@ -9,7 +9,7 @@ import request from 'supertest';
  * GET /auth/me and GET /users/me did. Clients caching the login payload would
  * then disagree with a later /auth/me call.
  */
-const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || '';
+const dbUrl = process.env.TEST_DATABASE_URL || '';
 const suite = dbUrl ? describe : describe.skip;
 
 let app;

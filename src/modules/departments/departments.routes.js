@@ -15,10 +15,11 @@ export const departmentsRouter = Router();
 
 departmentsRouter.use(authenticate());
 
-// DP-01 — list (Super Admin: all; Dept Admin: own only, enforced in policy)
+// DP-01 — list (Super Admin/Admin: all; department-scoped: own only, enforced
+// in the service).
 departmentsRouter.get(
   '/',
-  policy('department:read', { scope: 'department' }),
+  policy('department:read', { scope: 'any' }),
   validate({ query: listDepartmentsQuerySchema }),
   controller.list,
 );

@@ -42,13 +42,3 @@ export async function listReviews(req, res) {
   const data = await review.listReviews(req.principal, req.validated.params.id);
   return success(res, { message: 'OK', data });
 }
-
-export async function recordRefund(req, res) {
-  const data = await review.recordRefund(req.principal, req.validated.params.id, req.validated.body, { ip: req.ip });
-  return created(res, { message: 'Refund recorded (money is sent outside the platform)', data });
-}
-
-export async function listRefunds(req, res) {
-  const data = await review.listRefunds(req.principal, req.validated.params.id);
-  return success(res, { message: 'OK', data });
-}

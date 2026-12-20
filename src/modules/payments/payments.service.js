@@ -1,12 +1,17 @@
+import { randomUUID } from 'node:crypto';
 import { getPrisma } from '../../config/prisma.js';
+import { getCloudinary, isCloudinaryConfigured } from '../../config/cloudinary.js';
 import {
   ConflictError,
+  ForbiddenError,
   NotFoundError,
   UnprocessableError,
 } from '../../utils/app-error.js';
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
 import { getOwnedMedia } from '../media/media.service.js';
+import { issueTicket } from '../attendance/tickets.service.js';
+import { queueTicketEmailForRegistration } from '../email/email.service.js';
 import { normalizeReference, isValidReference, PAYMENT_METHODS } from './payments.reference.js';
 
 const SORTABLE = ['submittedAt', 'amount', 'status'];
@@ -18,8 +23,15 @@ const SUBMITTABLE_FROM = ['UNPAID', 'REJECTED', 'RESUBMISSION_REQUIRED'];
 // CANCELLED and WITHDRAWN registrations are terminal for payment.
 const PAYMENT_ELIGIBLE_REGISTRATION_STATUSES = ['PENDING', 'APPROVED', 'CONFIRMED'];
 
+function hasGlobalGrant(principal, keys) {
+  if (!principal?.globalPermissions) return false;
+  if (principal.globalPermissions.has('*')) return true;
+  return keys.some((key) => principal.globalPermissions.has(key));
+}
+
 function assertCanManage(principal, event) {
   if (principal.isSuperAdmin) return;
+  if (hasGlobalGrant(principal, ['payment:configure', 'event:update'])) return;
   if (event.departmentId && principal.departmentPermissions.has(event.departmentId)) {
     const g = principal.departmentPermissions.get(event.departmentId);
     if (g.has('payment:configure') || g.has('event:update') || g.has('*')) return;
@@ -39,17 +51,20 @@ function assertCanManage(principal, event) {
  * `assertCanRead` so the SEC-1 tightening below does not lock a Dept Admin out
  * of the settings it is allowed to edit.
  */
-function assertCanReadConfig(principal, event) {
-  if (principal.isSuperAdmin) return;
+function canReadConfig(principal, event) {
+  if (principal.isSuperAdmin) return true;
+  if (hasGlobalGrant(principal, ['payment:configure', 'payment:read_assigned', 'event:update'])) {
+    return true;
+  }
   if (event.departmentId && principal.departmentPermissions.has(event.departmentId)) {
     const g = principal.departmentPermissions.get(event.departmentId);
-    if (g.has('payment:configure') || g.has('payment:read_assigned') || g.has('event:update') || g.has('*')) return;
+    if (g.has('payment:configure') || g.has('payment:read_assigned') || g.has('event:update') || g.has('*')) return true;
   }
   if (principal.eventPermissions.has(event.id)) {
     const g = principal.eventPermissions.get(event.id);
-    if (g.has('payment:configure') || g.has('payment:read_assigned') || g.has('*')) return;
+    if (g.has('payment:configure') || g.has('payment:read_assigned') || g.has('*')) return true;
   }
-  throw new NotFoundError('Event not found');
+  return false;
 }
 
 /**
@@ -64,6 +79,7 @@ function assertCanReadConfig(principal, event) {
  */
 function assertCanRead(principal, event) {
   if (principal.isSuperAdmin) return;
+  if (hasGlobalGrant(principal, ['payment:read_assigned'])) return;
   if (event.departmentId && principal.departmentPermissions.has(event.departmentId)) {
     const g = principal.departmentPermissions.get(event.departmentId);
     if (g.has('payment:read_assigned') || g.has('*')) return;
@@ -75,8 +91,23 @@ function assertCanRead(principal, event) {
   throw new NotFoundError('Event not found');
 }
 
+function canReadProof(principal, event) {
+  if (principal.isSuperAdmin) return true;
+  if (hasGlobalGrant(principal, ['payment:read_proof'])) return true;
+  if (event.departmentId && principal.departmentPermissions.has(event.departmentId)) {
+    const g = principal.departmentPermissions.get(event.departmentId);
+    if (g.has('payment:read_proof') || g.has('*')) return true;
+  }
+  if (principal.eventPermissions.has(event.id)) {
+    const g = principal.eventPermissions.get(event.id);
+    if (g.has('payment:read_proof') || g.has('*')) return true;
+  }
+  return false;
+}
+
 function serializeConfig(config, methods) {
   return {
+    id: config.id,
     eventId: config.eventId,
     isPaid: config.isPaid,
     feeAmount: config.feeAmount.toString(),
@@ -103,7 +134,22 @@ export async function getPaymentConfig(principal, eventId) {
   const prisma = getPrisma();
   const event = await prisma.event.findUnique({ where: { id: eventId }, select: { id: true, departmentId: true } });
   if (!event) throw new NotFoundError('Event not found');
-  assertCanReadConfig(principal, event);
+
+  let allowed = canReadConfig(principal, event);
+  if (!allowed && hasGlobalGrant(principal, ['payment:submit_self'])) {
+    // Participants may read the fee/method instructions for an event they are
+    // actively registered in (self-scoped; no participant data is exposed).
+    const registration = await prisma.registration.findFirst({
+      where: {
+        eventId,
+        userId: principal.userId,
+        status: { in: ['PENDING', 'APPROVED', 'CONFIRMED'] },
+      },
+      select: { id: true },
+    });
+    allowed = Boolean(registration);
+  }
+  if (!allowed) throw new NotFoundError('Event not found');
 
   const config = await prisma.eventPaymentConfig.findUnique({
     where: { eventId },
@@ -119,7 +165,8 @@ export async function putPaymentConfig(principal, eventId, input, { ip } = {}) {
   if (!event) throw new NotFoundError('Event not found');
   assertCanManage(principal, event);
 
-  return prisma.$transaction(async (tx) => {
+  const confirmedIds = [];
+  const resultConfig = await prisma.$transaction(async (tx) => {
     const existing = await tx.eventPaymentConfig.findUnique({ where: { eventId } });
     const data = {
       isPaid: input.isPaid,
@@ -137,13 +184,57 @@ export async function putPaymentConfig(principal, eventId, input, { ip } = {}) {
       include: { methods: { orderBy: { method: 'asc' } } },
     });
 
-    // A free event's registrations become WAIVED; a newly-paid event keeps the
-    // existing payment status of registrations (never silently confirmed).
+    // A free event waives payment for every live registration. Converting a
+    // previously-paid event to free must also complete any registration that
+    // was only waiting on payment, otherwise it would be stuck forever.
     if (!input.isPaid) {
       await tx.registration.updateMany({
-        where: { eventId, paymentStatus: 'UNPAID' },
+        where: {
+          eventId,
+          status: { in: ['PENDING', 'APPROVED', 'CONFIRMED', 'WAITLISTED'] },
+          paymentStatus: {
+            in: ['UNPAID', 'SUBMITTED', 'UNDER_REVIEW', 'REJECTED', 'RESUBMISSION_REQUIRED'],
+          },
+        },
         data: { paymentStatus: 'WAIVED' },
       });
+
+      const ready = await tx.registration.findMany({
+        where: { eventId, status: 'APPROVED', paymentStatus: { in: ['WAIVED', 'VERIFIED'] } },
+        select: { id: true },
+      });
+      // Close any still-open payment submissions so they do not linger in
+      // SUBMITTED/UNDER_REVIEW after the event became free.
+      await tx.paymentSubmission.updateMany({
+        where: {
+          registration: { eventId },
+          status: { in: ['SUBMITTED', 'UNDER_REVIEW'] },
+        },
+        data: { status: 'REJECTED', reviewedAt: new Date() },
+      });
+      for (const reg of ready) {
+        await tx.registration.update({
+          where: { id: reg.id },
+          data: { status: 'CONFIRMED', confirmedAt: new Date() },
+        });
+        await tx.registrationStatusHistory.create({
+          data: {
+            registrationId: reg.id,
+            fromStatus: 'APPROVED',
+            toStatus: 'CONFIRMED',
+            actorId: principal.userId,
+            reason: 'event_marked_free',
+          },
+        });
+        const existingActive = await tx.ticket.findFirst({
+          where: { registrationId: reg.id, status: 'ACTIVE' },
+          select: { id: true },
+        });
+        if (!existingActive) {
+          await issueTicket(tx, reg.id, { actorId: principal.userId });
+        }
+        confirmedIds.push(reg.id);
+      }
     }
 
     await recordAudit(
@@ -161,6 +252,11 @@ export async function putPaymentConfig(principal, eventId, input, { ip } = {}) {
 
     return serializeConfig(config, config.methods);
   });
+
+  for (const registrationId of confirmedIds) {
+    queueTicketEmailForRegistration(registrationId).catch(() => {});
+  }
+  return resultConfig;
 }
 
 export async function upsertMethodAccount(principal, eventId, input, { ip } = {}) {
@@ -280,7 +376,7 @@ export async function submitPayment(userId, registrationId, input, { ip } = {}) 
       'invalid_transition',
     );
   }
-  if (registration.event.status === 'CANCELLED' || registration.event.status === 'ARCHIVED') {
+  if (registration.event.status === 'CANCELLED' || registration.event.status === 'ARCHIVED' || registration.event.status === 'COMPLETED') {
     throw new ConflictError(
       `Cannot submit payment for an event in ${registration.event.status} status`,
       'invalid_transition',
@@ -308,17 +404,17 @@ export async function submitPayment(userId, registrationId, input, { ip } = {}) 
     );
   }
 
-  // Method must be enabled for this event.
-  const account = config.methods.find((m) => m.method === input.method && m.isEnabled);
-  if (!account) {
+  const paymentInfo = input.paymentInfo?.trim() || null;
+  const method = input.method ?? (paymentInfo ? 'OTHER_MFS' : undefined);
+
+  // Method must be enabled for this event. The manual payment-info flow can
+  // still be used when the organizer has not configured receiver accounts yet.
+  const account = config.methods.find((m) => m.method === method && m.isEnabled);
+  if (!account && !paymentInfo) {
     throw new UnprocessableError(
-      `Payment method ${input.method} is not enabled for this event`,
+      `Payment method ${method} is not enabled for this event`,
       'payment_method_unavailable',
     );
-  }
-  // Bank is only available when explicitly enabled (it is, if the account exists).
-  if (input.method === 'BANK' && !account.isEnabled) {
-    throw new UnprocessableError('Bank transfer is not enabled for this event', 'payment_method_unavailable');
   }
 
   // Amount must match the configured fee exactly (D-C default: exact match).
@@ -333,12 +429,15 @@ export async function submitPayment(userId, registrationId, input, { ip } = {}) 
   // (`payment_reference_unique` on (method, reference_normalized)) is the
   // authoritative guard against two concurrent submissions of the same
   // reference. D-A was resolved to a global scope: a real transaction reference
-  // identifies exactly one transaction.
-  const normalized = normalizeReference(input.reference);
-  if (!isValidReference(normalized)) {
+  // identifies exactly one transaction. Manual payment-info submissions have no
+  // structured reference, so they receive a unique internal placeholder.
+  const normalized = input.reference
+    ? normalizeReference(input.reference)
+    : `MANUAL${randomUUID().replace(/-/g, '').slice(0, 12).toUpperCase()}`;
+  if (input.reference && !isValidReference(normalized)) {
     throw new UnprocessableError('Transaction reference format is invalid', 'invalid_reference');
   }
-  const dup = await assertReferenceNotDuplicate(prisma, registration.eventId, input.method, normalized);
+  const dup = await assertReferenceNotDuplicate(prisma, registration.eventId, method, normalized);
   if (dup.suspicious) {
     // The same reference on a different method is now also a hard conflict: it
     // cannot legitimately identify two transactions.
@@ -347,7 +446,7 @@ export async function submitPayment(userId, registrationId, input, { ip } = {}) 
       action: 'payment.reference.cross_method_conflict',
       targetType: 'registration',
       targetId: registrationId,
-      after: { method: input.method, existingMethod: dup.existingMethod },
+      after: { method, existingMethod: dup.existingMethod },
       ip,
     });
     throw new ConflictError(
@@ -370,20 +469,41 @@ export async function submitPayment(userId, registrationId, input, { ip } = {}) 
   }
 
   return prisma.$transaction(async (tx) => {
+    // Serialize submissions per registration so two concurrent requests cannot
+    // both pass the aggregate status check and leave duplicate live submissions.
+    await tx.$queryRaw`SELECT id FROM registrations WHERE id = ${registrationId}::uuid FOR UPDATE`;
+    const fresh = await tx.registration.findUnique({
+      where: { id: registrationId },
+      select: { status: true, paymentStatus: true },
+    });
+    if (!fresh) throw new NotFoundError('Registration not found');
+    if (!PAYMENT_ELIGIBLE_REGISTRATION_STATUSES.includes(fresh.status)) {
+      throw new ConflictError(
+        `Cannot submit payment for a registration in ${fresh.status} status`,
+        'invalid_transition',
+      );
+    }
+    if (!SUBMITTABLE_FROM.includes(fresh.paymentStatus)) {
+      throw new ConflictError(
+        `Cannot submit payment while status is ${fresh.paymentStatus}`,
+        'invalid_transition',
+      );
+    }
+
     let submission;
     try {
       submission = await tx.paymentSubmission.create({
         data: {
           registrationId,
-          method: input.method,
+          method,
           amount: input.amount,
           senderAccount: input.senderAccount ?? null,
-          receiverAccount: input.receiverAccount ?? account.receiverAccount,
-          referenceRaw: input.reference,
+          receiverAccount: account?.receiverAccount ?? input.receiverAccount ?? null,
+          referenceRaw: input.reference?.trim() || 'Submitted with payment information',
           referenceNormalized: normalized,
           paidAt: input.paidAt ?? null,
           proofMediaId,
-          note: input.note ?? null,
+          note: paymentInfo ?? input.note ?? null,
           status: 'SUBMITTED',
           submittedAt: new Date(),
         },
@@ -440,9 +560,10 @@ export async function listSubmissionsForRegistration(principal, registrationId) 
     where: { registrationId },
     orderBy: [{ submittedAt: 'desc' }],
     select: {
-      id: true, method: true, amount: true, status: true, submittedAt: true, reviewedAt: true,
+      id: true, registrationId: true, method: true, amount: true, status: true, submittedAt: true, reviewedAt: true,
       referenceRaw: true, referenceNormalized: true, note: true,
-      proof: { select: { id: true } },
+      senderAccount: true, receiverAccount: true, paidAt: true,
+      proof: { select: { id: true, format: true } },
       reviews: { select: { decision: true, reason: true, createdAt: true } },
     },
   });
@@ -459,6 +580,18 @@ export async function listEventSubmissions(principal, eventId, query) {
   const where = { registration: { eventId } };
   if (query.status) where.status = query.status;
   if (query.method) where.method = query.method;
+  if (query.q) {
+    where.registration = {
+      eventId,
+      user: {
+        OR: [
+          { fullName: { contains: query.q, mode: 'insensitive' } },
+          { email: { contains: query.q, mode: 'insensitive' } },
+          { studentId: { contains: query.q, mode: 'insensitive' } },
+        ],
+      },
+    };
+  }
 
   const [total, rows] = await prisma.$transaction([
     prisma.paymentSubmission.count({ where }),
@@ -469,8 +602,9 @@ export async function listEventSubmissions(principal, eventId, query) {
       take,
       select: {
         id: true, registrationId: true, method: true, amount: true, status: true, submittedAt: true,
-        referenceNormalized: true,
-        registration: { select: { user: { select: { id: true, fullName: true, email: true } } } },
+        referenceRaw: true, referenceNormalized: true, note: true, senderAccount: true, paidAt: true,
+        proof: { select: { id: true, format: true } },
+        registration: { select: { user: { select: { id: true, fullName: true, email: true, studentId: true } } } },
       },
     }),
   ]);
@@ -485,14 +619,30 @@ export async function getSubmission(principal, id) {
       id: true, registrationId: true, method: true, amount: true, status: true, submittedAt: true,
       referenceRaw: true, referenceNormalized: true, senderAccount: true, receiverAccount: true,
       paidAt: true, note: true,
-      proof: { select: { id: true, purpose: true, isPrivate: true } },
-      registration: { select: { userId: true, eventId: true, event: { select: { departmentId: true } } } },
+      proof: { select: { id: true, purpose: true, isPrivate: true, format: true, bytes: true } },
+      registration: {
+        select: {
+          id: true,
+          userId: true,
+          status: true,
+          paymentStatus: true,
+          eventId: true,
+          user: { select: { id: true, fullName: true, email: true, studentId: true, phone: true } },
+          event: { select: { departmentId: true, title: true } },
+        },
+      },
     },
   });
   if (!sub) throw new NotFoundError('Payment submission not found');
 
   const isOwner = sub.registration.userId === principal.userId;
-  if (!isOwner) assertCanRead(principal, { id: sub.registration.eventId, departmentId: sub.registration.event.departmentId });
+  const eventRef = { id: sub.registration.eventId, departmentId: sub.registration.event.departmentId };
+  if (!isOwner) {
+    assertCanRead(principal, eventRef);
+    if (!canReadProof(principal, eventRef)) {
+      return { ...sub, proof: null };
+    }
+  }
   return sub;
 }
 
@@ -507,7 +657,7 @@ export async function getProofForSubmission(principal, submissionId) {
     select: {
       id: true,
       proof: { select: { id: true, cloudinaryPublicId: true, resourceType: true, format: true, bytes: true, isPrivate: true } },
-      registration: { select: { userId: true, eventId: true, event: { select: { departmentId: true } } } },
+      registration: { select: { id: true, userId: true, eventId: true, event: { select: { departmentId: true } } } },
     },
   });
   if (!sub) throw new NotFoundError('Payment submission not found');
@@ -515,26 +665,46 @@ export async function getProofForSubmission(principal, submissionId) {
 
   const isOwner = sub.registration.userId === principal.userId;
   if (!isOwner) {
-    assertCanRead(principal, { id: sub.registration.eventId, departmentId: sub.registration.event.departmentId });
+    const eventRef = { id: sub.registration.eventId, departmentId: sub.registration.event.departmentId };
+    assertCanRead(principal, eventRef);
+    if (!canReadProof(principal, eventRef)) {
+      throw new ForbiddenError('Viewing payment proof requires the payment:read_proof permission');
+    }
     await recordAudit({
       actorId: principal.userId,
       action: 'payment.proof.access',
       targetType: 'registration',
-      targetId: sub.registration.eventId,
+      targetId: sub.registration.id,
       after: { submissionId },
     });
   }
 
-  // A signed URL would be produced by Cloudinary here. Without credentials we
-  // return the private asset descriptor only (never a public link).
+  // Issue a short-lived private download URL when managed storage is configured.
+  // Local development fallbacks keep url=null (descriptor only).
+  let url = null;
+  const publicId = String(sub.proof.cloudinaryPublicId ?? '');
+  if (isCloudinaryConfigured() && publicId && !publicId.startsWith('local:')) {
+    try {
+      const cloudinary = await getCloudinary();
+      url = cloudinary.utils.private_download_url(publicId, sub.proof.format || '', {
+        resource_type: sub.proof.resourceType || 'image',
+        type: 'private',
+      });
+    } catch {
+      url = null;
+    }
+  }
+
   return {
     mediaId: sub.proof.id,
     isPrivate: true,
     resourceType: sub.proof.resourceType,
     format: sub.proof.format,
     bytes: sub.proof.bytes,
-    url: null,
-    note: 'Private asset. A short-lived signed URL is issued only when managed storage is configured.',
+    url,
+    note: url
+      ? 'Short-lived private URL. Access is audited.'
+      : 'Private asset. A short-lived signed URL is issued only when managed storage is configured.',
   };
 }
 

@@ -32,6 +32,8 @@ function publicUser(user, roles = []) {
     fullName: user.fullName,
     email: user.email,
     studentId: user.studentId,
+    employeeId: user.employeeId,
+    phone: user.phone,
     status: user.status,
     department: user.department ? { id: user.department.id, name: user.department.name, code: user.department.code } : null,
     roles,
@@ -197,7 +199,7 @@ export async function refresh(presentedToken) {
  * or already-revoked token still resolves successfully — logout must not leak
  * whether a token was valid.
  */
-export async function logout(rawToken) {
+export async function logout(rawToken, userId = null) {
   if (!rawToken) return;
   const prisma = getPrisma();
 
@@ -207,6 +209,8 @@ export async function logout(rawToken) {
   });
 
   if (!stored) return;
+  // A caller may only revoke a refresh token belonging to their own session.
+  if (userId && stored.userId !== userId) return;
 
   await prisma.refreshToken.updateMany({
     where: { familyId: stored.familyId, revokedAt: null },
@@ -335,22 +339,29 @@ export async function resetPassword({ token, newPassword }) {
 
   const passwordHash = await hashPassword(newPassword, BCRYPT_ROUNDS);
 
-  await prisma.$transaction([
-    prisma.user.update({
+  await prisma.$transaction(async (tx) => {
+    // Claim the single-use token atomically; a concurrent request loses the race.
+    const claimed = await tx.passwordResetToken.updateMany({
+      where: { id: record.id, usedAt: null },
+      data: { usedAt: new Date() },
+    });
+    if (claimed.count === 0) {
+      throw new ValidationError([{ field: 'token', code: 'invalid_token', message: 'Reset token is invalid or expired' }]);
+    }
+    await tx.user.update({
       where: { id: record.userId },
       data: { passwordHash, tokenVersion: { increment: 1 } },
-    }),
-    prisma.refreshToken.updateMany({ where: { userId: record.userId, revokedAt: null }, data: { revokedAt: new Date() } }),
-    prisma.passwordResetToken.update({ where: { id: record.id }, data: { usedAt: new Date() } }),
-    prisma.auditLog.create({
+    });
+    await tx.refreshToken.updateMany({ where: { userId: record.userId, revokedAt: null }, data: { revokedAt: new Date() } });
+    await tx.auditLog.create({
       data: {
         action: 'auth.password_reset',
         targetType: 'user',
         targetId: record.userId,
         outcome: 'SUCCESS',
       },
-    }),
-  ]);
+    });
+  });
 }
 
 export async function loadRoles(prisma, userId) {
@@ -375,9 +386,13 @@ export async function getProfile(userId) {
     throw new UnauthorizedError();
   }
   const roles = await loadRoles(prisma, userId);
-  const { resolvePrincipal, flattenPermissions } = await import('../access-control/access-control.service.js');
+  const { resolvePrincipal, flattenPermissions, scopedPermissions } = await import('../access-control/access-control.service.js');
   const principal = await resolvePrincipal(userId);
-  return { ...publicUser(user, roles), permissions: flattenPermissions(principal) };
+  return {
+    ...publicUser(user, roles),
+    permissions: flattenPermissions(principal),
+    scopes: scopedPermissions(principal),
+  };
 }
 
 export { publicUser, toSeconds };

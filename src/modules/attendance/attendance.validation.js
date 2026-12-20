@@ -37,3 +37,10 @@ export const listAttendanceQuerySchema = paginationQuerySchema.extend({
   method: z.enum(['QR', 'MANUAL']).optional(),
   q: z.string().trim().max(120).optional(),
 });
+
+export const attendanceLookupQuerySchema = z
+  .object({
+    q: z.string().trim().max(120).optional(),
+    limit: z.coerce.number().int().min(1).max(50).optional(),
+  })
+  .strict();

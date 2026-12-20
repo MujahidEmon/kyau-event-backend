@@ -16,7 +16,7 @@ export async function venueDetail(req, res) {
 }
 
 export async function venueSchedule(req, res) {
-  const { from, to } = req.validated.query;
+  const { from, to } = req.validated.query ?? {};
   const data = await service.getVenueSchedule(req.validated.params.id, { from: from ?? new Date(), to });
   return success(res, { message: 'OK', data });
 }

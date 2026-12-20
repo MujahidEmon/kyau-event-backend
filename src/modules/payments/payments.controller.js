@@ -1,4 +1,5 @@
 import { success, created, noContent } from '../../utils/response.js';
+import { beginIdempotent } from '../../utils/idempotency.js';
 import * as service from './payments.service.js';
 
 export async function getConfig(req, res) {
@@ -22,8 +23,18 @@ export async function deleteMethodAccount(req, res) {
 }
 
 export async function submit(req, res) {
-  const data = await service.submitPayment(req.auth.userId, req.validated.params.id, req.validated.body, { ip: req.ip });
-  return created(res, { message: 'Payment submitted for manual review', data });
+  const idem = await beginIdempotent(req, `payment.submit:${req.validated.params.id}`);
+  if (idem?.replayed) return res.status(idem.status).json(idem.body);
+  let data;
+  try {
+    data = await service.submitPayment(req.auth.userId, req.validated.params.id, req.validated.body, { ip: req.ip });
+  } catch (err) {
+    if (idem) await idem.release();
+    throw err;
+  }
+  const body = { success: true, message: 'Payment submitted for manual review', data, meta: null };
+  const payload = idem ? await idem.complete(201, body) : body;
+  return res.status(201).json(payload);
 }
 
 export async function listForRegistration(req, res) {

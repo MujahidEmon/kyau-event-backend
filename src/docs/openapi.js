@@ -135,7 +135,7 @@ const schemas = {
       },
       paymentStatus: {
         type: 'string',
-        enum: ['UNPAID', 'WAIVED', 'SUBMITTED', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'RESUBMISSION_REQUIRED', 'REFUNDED'],
+        enum: ['UNPAID', 'WAIVED', 'SUBMITTED', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'RESUBMISSION_REQUIRED'],
       },
       registeredAt: { type: 'string', format: 'date-time' },
       confirmedAt: { type: 'string', format: 'date-time', nullable: true },
@@ -310,10 +310,16 @@ export const openapiSpec = {
       get: { tags: ['Users'], summary: 'Own profile', security: [bearerAuth], responses: { ...responses.ok({ type: 'object' }), ...responses.unauthorized() } },
       patch: {
         tags: ['Users'], summary: 'Update own profile', security: [bearerAuth],
-        description: 'Allow-list: fullName, phone. Protected fields (status, roles, passwordHash) are rejected with 400.',
-        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { fullName: { type: 'string' }, phone: { type: 'string' } } } } } },
+        description: 'Allow-list: fullName, email, phone (contact no). Protected fields (status, roles, passwordHash) are rejected with 400.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { fullName: { type: 'string' }, email: { type: 'string', format: 'email' }, phone: { type: 'string' } } } } } },
         responses: { ...responses.ok({ type: 'object' }), ...responses.badRequest(), ...responses.unauthorized() },
       },
+    },
+    '/users/me/assignments': {
+      get: { tags: ['Users'], summary: 'My event roles / assignments', security: [bearerAuth], description: 'The caller\'s own event assignments with the event summary and effective permissions. Scoped to the caller only.', responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.unauthorized() } },
+    },
+    '/roles': {
+      get: { tags: ['Users'], summary: 'Role catalog', security: [bearerAuth], description: 'Available roles with ids and scopes for role assignment. Requires user:assign_role (global).', responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.forbidden() } },
     },
     '/users': {
       get: {
@@ -468,10 +474,12 @@ export const openapiSpec = {
             security: [bearerAuth],
             description:
               action === 'approve' || action === 'reject'
-                ? 'Final approval stage. Super Admin only; the HOD first stage is POST /events/{id}/hod-approve|hod-reject.'
-                : action === 'cancel'
-                  ? 'Cancelling revokes all issued tickets, cancels active registrations and notifies participants.'
-                  : `Valid per the event state machine; an illegal transition returns 409.`,
+                ? 'Final approval stage. Super Admin only; the HOD first stage is POST /events/{id}/hod-approve|hod-reject. Approving an event with a managed venue books that venue automatically.'
+                : action === 'publish'
+                  ? 'Requires title, description, a location and a future endAt. A managed venue is booked automatically on approval; no separate venue approval is required.'
+                  : action === 'cancel'
+                    ? 'Cancelling revokes all issued tickets, cancels active registrations, releases the venue booking and notifies participants.'
+                    : `Valid per the event state machine; an illegal transition returns 409.`,
             requestBody:
               action === 'reject' || action === 'cancel'
                 ? { required: true, content: { 'application/json': { schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5 } } } } } }
@@ -551,7 +559,7 @@ export const openapiSpec = {
       parameters: [idParam('eventId', 'Event id')],
       get: {
         tags: ['Events'], summary: 'Search users assignable to the event', security: [bearerAuth],
-        description: 'Event-scoped directory search (name/studentId/employeeId/email), filtered by role and department. ACTIVE users only. Requires event:assign_staff.',
+        description: 'Event-scoped directory search (name/studentId/employeeId/email/phone), filtered by role and department. ACTIVE users only. Requires event:assign_staff.',
         parameters: [...pagination,
           { name: 'q', in: 'query', schema: { type: 'string' } },
           { name: 'role', in: 'query', schema: { type: 'string', enum: ['STUDENT', 'FACULTY', 'FACULTY_STAFF'] } },
@@ -632,6 +640,22 @@ export const openapiSpec = {
         responses: { ...responses.ok({ $ref: '#/components/schemas/Ticket' }), ...responses.notFound(), ...responses.conflict() },
       },
     },
+    '/registrations/{id}/ticket/email': {
+      parameters: [idParam()],
+      post: {
+        tags: ['Tickets'], summary: 'Send or resend the ticket email', security: [bearerAuth],
+        description: 'Queues a fresh ticket email with an inline + attached QR code for the confirmed registration owner (staff in event scope may also trigger it). Returns the delivery status and whether a provider is configured.',
+        responses: { ...responses.ok({ type: 'object' }), ...responses.notFound(), ...responses.conflict() },
+      },
+    },
+    '/registrations/{id}/ticket/email/preview': {
+      parameters: [idParam()],
+      get: {
+        tags: ['Tickets'], summary: 'Preview the ticket email', security: [bearerAuth],
+        description: 'Returns the rendered ticket email HTML (with the QR inline) for a confirmed registration. Owner or staff in event scope.',
+        responses: { ...responses.ok({ type: 'object' }), ...responses.notFound(), ...responses.conflict() },
+      },
+    },
     '/tickets/{ticketId}/reissue': {
       parameters: [idParam('ticketId', 'Ticket id')],
       post: { tags: ['Tickets'], summary: 'Reissue a ticket (staff)', security: [bearerAuth], description: 'Revokes the current ticket and issues a replacement, preserving the reissue chain.', responses: { ...responses.ok({ $ref: '#/components/schemas/Ticket' }), ...responses.forbidden(), ...responses.notFound(), ...responses.conflict() } },
@@ -654,6 +678,18 @@ export const openapiSpec = {
         description: 'Requires SCANNER/ORGANIZER (D-26) and a reason; audited.',
         requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['registrationId', 'reason'], properties: { registrationId: { type: 'string', format: 'uuid' }, reason: { type: 'string' } } } } } },
         responses: { ...responses.created({ type: 'object' }), ...responses.forbidden(), ...responses.conflict() },
+      },
+    },
+    '/events/{eventId}/attendance/lookup': {
+      parameters: [idParam('eventId', 'Event id')],
+      get: {
+        tags: ['Attendance'], summary: 'Lookup participants for manual check-in', security: [bearerAuth],
+        description: 'Minimal identity fields for live registrations, for staff holding attendance:manual_checkin. Supports name/studentId search.',
+        parameters: [
+          { name: 'q', in: 'query', schema: { type: 'string' } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50 } },
+        ],
+        responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.forbidden(), ...responses.notFound() },
       },
     },
     '/events/{eventId}/attendance': {
@@ -738,12 +774,6 @@ export const openapiSpec = {
       parameters: [idParam()],
       get: { tags: ['Payments'], summary: 'Review history', security: [bearerAuth], responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.notFound() } },
     },
-    '/registrations/{id}/refunds': {
-      parameters: [idParam()],
-      post: { tags: ['Payments'], summary: 'Record a refund', security: [bearerAuth], description: 'Record only — money is returned outside the platform. Super Admin by default (D-10).', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['amount', 'reason'], properties: { amount: { type: 'number', exclusiveMinimum: 0 }, reason: { type: 'string' }, status: { type: 'string', enum: ['RECORDED', 'PROCESSED'] } } } } } }, responses: { ...responses.created({ type: 'object' }), ...responses.forbidden(), ...responses.conflict() } },
-      get: { tags: ['Payments'], summary: 'List refunds', security: [bearerAuth], responses: { ...responses.ok({ type: 'object' }, { array: true }) } },
-    },
-
     // ----------------------------------------------------------- Committees
     '/events/{eventId}/committees': {
       parameters: [idParam('eventId', 'Event id')],
@@ -1094,6 +1124,18 @@ export const openapiSpec = {
     '/media/{id}': {
       parameters: [idParam()],
       get: { tags: ['Media'], summary: 'Own media metadata', security: [bearerAuth], description: 'Owner only. Metadata only — never a public URL.', responses: { ...responses.ok({ type: 'object' }), ...responses.forbidden(), ...responses.notFound() } },
+    },
+    '/media/{id}/content': {
+      parameters: [idParam()],
+      get: {
+        tags: ['Media'], summary: 'Read media file content', security: [bearerAuth],
+        description: 'Owner can read their own media; EVENT_COVER images are readable by authenticated users for preview. Returns bytes directly, never a public URL.',
+        responses: {
+          200: { description: 'File content', content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } },
+          ...responses.forbidden(),
+          ...responses.notFound(),
+        },
+      },
     },
   },
 };

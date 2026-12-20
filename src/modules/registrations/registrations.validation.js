@@ -40,7 +40,7 @@ export const registrationIdParamsSchema = z.object({ id: z.string().uuid() });
 export const listRegistrationsQuerySchema = paginationQuerySchema.extend({
   status: z.enum(REGISTRATION_STATUSES).optional(),
   paymentStatus: z
-    .enum(['UNPAID', 'WAIVED', 'SUBMITTED', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'RESUBMISSION_REQUIRED', 'REFUNDED'])
+    .enum(['UNPAID', 'WAIVED', 'SUBMITTED', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'RESUBMISSION_REQUIRED'])
     .optional(),
   q: z.string().trim().max(120).optional(),
 });

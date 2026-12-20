@@ -4,7 +4,7 @@ import { createApp } from '../src/app.js';
 
 // This suite exercises the full stack against a REAL PostgreSQL database.
 // It is skipped when TEST_DATABASE_URL/DATABASE_URL is not configured.
-const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || '';
+const dbUrl = process.env.TEST_DATABASE_URL || '';
 const suite = dbUrl ? describe : describe.skip;
 
 const app = createApp();

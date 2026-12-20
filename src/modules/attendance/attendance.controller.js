@@ -16,6 +16,15 @@ export async function listAttendance(req, res) {
   return success(res, { message: 'OK', data, meta });
 }
 
+export async function lookupParticipants(req, res) {
+  const data = await service.lookupManualCheckinParticipants(
+    req.principal,
+    req.validated.params.eventId,
+    req.validated.query,
+  );
+  return success(res, { message: 'OK', data });
+}
+
 export async function correct(req, res) {
   const data = await service.correctAttendance(req.principal, req.validated.params.id, req.validated.body, { ip: req.ip });
   return created(res, { message: 'Attendance corrected', data });

@@ -50,6 +50,27 @@ describe('catalog integrity', () => {
   });
 });
 
+describe('resolvePrincipal - ADMIN', () => {
+  it('grants registration permissions only through an explicit event assignment', async () => {
+    findUnique.mockResolvedValue(
+      userRow({
+        userRoles: [{ role: { name: 'ADMIN' }, departmentId: null }],
+        assignments: [
+          { eventId: 'e1', assignmentType: 'EVENT_ORGANIZER', permissionsOverride: null },
+        ],
+      }),
+    );
+    const p = await resolvePrincipal('u1');
+    expect(can(p, 'event:update', { eventId: 'e1' })).toBe(true);
+    expect(can(p, 'event:assign_staff', { eventId: 'e1' })).toBe(true);
+    expect(can(p, 'registration:approve', { eventId: 'e1' })).toBe(true);
+    expect(can(p, 'registration:read_assigned', { eventId: 'e1' })).toBe(true);
+    // Event-scoped only: another event gets nothing.
+    expect(can(p, 'registration:read_assigned', { eventId: 'e2' })).toBe(false);
+    expect(p.isAdmin).toBe(true);
+  });
+});
+
 describe('resolvePrincipal - SUPER_ADMIN', () => {
   it('is super admin and bypasses all checks', async () => {
     findUnique.mockResolvedValue(userRow({ userRoles: [{ role: { name: 'SUPER_ADMIN' }, departmentId: null }] }));
