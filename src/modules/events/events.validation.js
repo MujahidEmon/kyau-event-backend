@@ -11,7 +11,8 @@ const baseEventFields = {
   title: z.string().trim().min(3).max(200),
   description: z.string().trim().min(1).max(20000),
   categoryId: z.string().uuid(),
-  departmentId: z.string().uuid(),
+  // Optional for university-owned events created by Admin/Super Admin.
+  departmentId: z.string().uuid().nullable().optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE']).default('PRIVATE'),
   audience: z.enum(['UNIVERSITY', 'DEPARTMENT', 'DEPARTMENT_AND_GUESTS']).default('UNIVERSITY'),
   // Free-text fallback for off-campus or unmanaged locations.

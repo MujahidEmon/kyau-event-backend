@@ -477,7 +477,7 @@ model Event {
   slug                String          @unique
   description         String
   categoryId          String          @map("category_id") @db.Uuid
-  departmentId        String          @map("department_id") @db.Uuid
+  departmentId        String?         @map("department_id") @db.Uuid
   createdById         String          @map("created_by") @db.Uuid
   status              EventStatus     @default(DRAFT)
   visibility          EventVisibility @default(PRIVATE)
@@ -506,9 +506,9 @@ model Event {
   createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz
   updatedAt           DateTime        @updatedAt @map("updated_at") @db.Timestamptz
 
-  category   EventCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
-  department Department    @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  createdBy  User          @relation("EventCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  category            EventCategory  @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  department          Department?    @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  createdBy           User           @relation("EventCreator", fields: [createdById], references: [id], onDelete: Restrict)
   approvedBy User?         @relation("EventApprover", fields: [approvedById], references: [id], onDelete: SetNull)
   coverMedia MediaAsset?   @relation("EventCover", fields: [coverMediaId], references: [id], onDelete: SetNull)
   venueRef   Venue?        @relation("EventVenue", fields: [venueId], references: [id], onDelete: SetNull)
@@ -585,7 +585,7 @@ model VenueAllocation {
   id            String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   venueId       String                @map("venue_id") @db.Uuid
   eventId       String                @map("event_id") @db.Uuid
-  departmentId  String                @map("department_id") @db.Uuid
+  departmentId  String?               @map("department_id") @db.Uuid
   requestedById String                @map("requested_by") @db.Uuid
   status        VenueAllocationStatus @default(PENDING)
   // Booking window. Usually equal to the event window, but stored explicitly so
@@ -602,8 +602,8 @@ model VenueAllocation {
 
   venue       Venue      @relation(fields: [venueId], references: [id], onDelete: Restrict)
   event       Event      @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  department  Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  requestedBy User       @relation("VenueAllocationRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  department  Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  requestedBy User        @relation("VenueAllocationRequester", fields: [requestedById], references: [id], onDelete: Restrict)
   reviewedBy  User?      @relation("VenueAllocationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
 
   @@index([eventId, status])

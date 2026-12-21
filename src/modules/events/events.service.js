@@ -473,10 +473,20 @@ async function resolveApproverRecipients(prisma, event, targetStatus) {
 export async function createEvent(principal, input, { ip } = {}) {
   const prisma = getPrisma();
 
-  // Department scope: a non-super-admin may only create events in a department
-  // they hold event:create for. A global grant (university-wide Admin) may
-  // create for any department.
-  if (!principal.isSuperAdmin) {
+  // Admin and Super Admin create university-owned events with no owning
+  // department. Department events belong to the department's HOD/faculty scope.
+  const centralAdminAuthor = isCentralEventAuthor(principal);
+  const centralAuthor = centralAdminAuthor || principal.isSuperAdmin;
+
+  if (!centralAuthor) {
+    if (!input.departmentId) {
+      throw new UnprocessableError(
+        'Department is required for department events',
+        'department_required',
+      );
+    }
+    // Department scope: a non-super-admin may only create events in a department
+    // they hold event:create for.
     const globalGranted =
       principal.globalPermissions.has('event:create') || principal.globalPermissions.has('*');
     const deptGranted = principal.departmentPermissions.get(input.departmentId);
@@ -485,16 +495,21 @@ export async function createEvent(principal, input, { ip } = {}) {
     }
   }
 
-  // Central Admin creates university-wide events only. Department events belong
-  // to the department's HOD/faculty scope.
-  const centralAuthor = isCentralEventAuthor(principal);
   if (centralAuthor && input.audience !== 'UNIVERSITY') {
-    throw new ForbiddenError('Admins can only create university-wide central events');
+    throw new ForbiddenError('Admin and Super Admin events must be university-wide');
   }
 
   await assertCategoryActive(prisma, input.categoryId);
-  const department = await prisma.department.findUnique({ where: { id: input.departmentId }, select: { id: true } });
-  if (!department) throw new NotFoundError('Department not found');
+
+  let departmentId = null;
+  if (!centralAuthor) {
+    const department = await prisma.department.findUnique({
+      where: { id: input.departmentId },
+      select: { id: true },
+    });
+    if (!department) throw new NotFoundError('Department not found');
+    departmentId = input.departmentId;
+  }
 
   if (input.venueId) await assertVenueUsable(prisma, input.venueId);
 
@@ -502,7 +517,14 @@ export async function createEvent(principal, input, { ip } = {}) {
 
   return prisma.$transaction(async (tx) => {
     const event = await tx.event.create({
-      data: { ...input, slug, createdById: principal.userId, status: 'DRAFT' },
+      data: {
+        ...input,
+        departmentId,
+        audience: centralAuthor ? 'UNIVERSITY' : input.audience,
+        slug,
+        createdById: principal.userId,
+        status: 'DRAFT',
+      },
       select: ADMIN_SELECT,
     });
     await tx.eventStatusHistory.create({
@@ -511,7 +533,7 @@ export async function createEvent(principal, input, { ip } = {}) {
 
     // The Admin who creates a central event owns its operations. Event-scoped
     // assignment keeps that authority away from every department event.
-    if (centralAuthor) {
+    if (centralAdminAuthor) {
       await tx.eventAssignment.create({
         data: {
           eventId: event.id,
@@ -543,14 +565,13 @@ export async function updateEvent(principal, id, input, { ip } = {}) {
     throw new ConflictError(`Cannot edit an event in ${before.status} status`, 'invalid_transition');
   }
 
-  // Central events stay university-wide; a department audience would turn them
-  // into a department event, which the Admin must not manage.
+  // University-owned events (no owning department) stay university-wide.
   if (
-    isCentralEventAuthor(principal) &&
+    (isCentralEventAuthor(principal) || before.departmentId === null) &&
     input.audience !== undefined &&
     input.audience !== 'UNIVERSITY'
   ) {
-    throw new ForbiddenError('Admins can only manage university-wide central events');
+    throw new ForbiddenError('University-owned events must be university-wide');
   }
 
   // Once registrations exist, the fields that would invalidate them are locked
@@ -568,8 +589,8 @@ export async function updateEvent(principal, id, input, { ip } = {}) {
 
   if (input.categoryId) await assertCategoryActive(prisma, input.categoryId);
   if (input.venueId) await assertVenueUsable(prisma, input.venueId);
-  if (input.departmentId && input.departmentId !== before.departmentId) {
-    throw new ForbiddenError('Cannot move an event to another department');
+  if (input.departmentId !== undefined && input.departmentId !== before.departmentId) {
+    throw new ForbiddenError('Cannot change event ownership');
   }
 
   const data = { ...input };
