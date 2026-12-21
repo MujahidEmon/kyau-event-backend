@@ -266,6 +266,7 @@ export async function resolveUserKind(userId) {
     isFaculty: roles.has('FACULTY') || roles.has('ORGANIZER'),
     isFacultyStaff: roles.has('FACULTY_STAFF'),
     isAdmin: roles.has('ADMIN'),
+    isSuperAdmin: roles.has('SUPER_ADMIN'),
   };
 }
 

@@ -356,6 +356,7 @@ export async function register(userId, eventId, input) {
     where: { id: eventId },
     select: {
       id: true, status: true, visibility: true, audience: true, departmentId: true,
+      createdById: true,
       requiresApproval: true, allowWaitlist: true, capacity: true, registeredCount: true,
       registrationOpenAt: true, registrationCloseAt: true, startAt: true,
       facultyRegistrationEnabled: true,
@@ -368,13 +369,41 @@ export async function register(userId, eventId, input) {
     throw new UnprocessableError('Event is not open for registration', 'registration_closed');
   }
 
-  // Registration is not an Admin capability. Admin accounts create central
-  // events and assign staff; they never participate as registrants.
+  // Registration is not an Admin capability. Admin and Super Admin accounts
+  // are management-only and never participate as registrants in this version.
   const kind = await resolveUserKind(userId);
-  if (kind.isAdmin) {
+  if (kind.isAdmin || kind.isSuperAdmin) {
     throw new ForbiddenError(
-      'Admin accounts cannot register for events',
+      'Admin and Super Admin accounts are management-only and cannot register for events',
       'admin_registration_not_allowed',
+    );
+  }
+
+  // Organizers cannot register for events they create or organize.
+  if (event.createdById === userId) {
+    throw new ForbiddenError(
+      'Organizers cannot register for their own events',
+      'organizer_registration_not_allowed',
+    );
+  }
+  const assignments = await prisma.eventAssignment.findMany({
+    where: { eventId, userId },
+    select: {
+      assignmentType: true,
+      permissionsOverride: true,
+      customRole: { select: { permissions: true } },
+    },
+  });
+  const isOrganizerAssignment = assignments.some(
+    (assignment) =>
+      ['ORGANIZER', 'EVENT_ORGANIZER'].includes(assignment.assignmentType) ||
+      (assignment.permissionsOverride ?? []).includes('event:update') ||
+      (assignment.customRole?.permissions ?? []).includes('event:update'),
+  );
+  if (isOrganizerAssignment) {
+    throw new ForbiddenError(
+      'Organizers cannot register for their own events',
+      'organizer_registration_not_allowed',
     );
   }
 
