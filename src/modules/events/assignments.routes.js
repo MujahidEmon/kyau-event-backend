@@ -19,10 +19,15 @@ import * as controller from './assignments.controller.js';
 export const eventAssignmentsRouter = Router();
 eventAssignmentsRouter.use(authenticate());
 
+const assignmentReadPolicy = policy(['event:assign_staff', 'volunteer:manage'], {
+  mode: 'any',
+  scope: 'any',
+});
+
 eventAssignmentsRouter.get(
   '/:eventId/assignments',
   validate({ params: eventIdParamsSchema }),
-  policy('event:assign_staff', { scope: 'any' }),
+  assignmentReadPolicy,
   controller.list,
 );
 
@@ -36,7 +41,7 @@ eventAssignmentsRouter.get(
 eventAssignmentsRouter.post(
   '/:eventId/assignments',
   validate({ params: eventIdParamsSchema, body: createAssignmentSchema }),
-  policy('event:assign_staff', { scope: 'any' }),
+  assignmentReadPolicy,
   controller.create,
 );
 
@@ -50,7 +55,7 @@ eventAssignmentsRouter.patch(
 eventAssignmentsRouter.delete(
   '/:eventId/assignments/:assignmentId',
   validate({ params: assignmentParamsSchema }),
-  policy('event:assign_staff', { scope: 'any' }),
+  assignmentReadPolicy,
   controller.remove,
 );
 
@@ -58,7 +63,7 @@ eventAssignmentsRouter.delete(
 eventAssignmentsRouter.get(
   '/:eventId/assignable-users',
   validate({ params: eventIdParamsSchema, query: assignableUsersQuerySchema }),
-  policy('event:assign_staff', { scope: 'any' }),
+  assignmentReadPolicy,
   controller.assignableUsers,
 );
 

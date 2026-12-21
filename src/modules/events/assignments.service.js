@@ -93,19 +93,49 @@ async function loadEventForAssignment(prisma, principal, eventId) {
   return event;
 }
 
-function assertCanAssign(principal, event) {
-  if (principal.isSuperAdmin) return;
-  if (principal.globalPermissions.has('event:assign_staff') || principal.globalPermissions.has('*')) return;
+/**
+ * Chain of command:
+ *   manager  — event organizer / HOD / Admin / Super Admin (all roles)
+ *   volunteer — Volunteer Coordinator (only the VOLUNTEER role)
+ */
+function assignmentAuthority(principal, event) {
+  if (principal.isSuperAdmin) return 'manager';
+  if (principal.globalPermissions.has('event:assign_staff') || principal.globalPermissions.has('*')) {
+    return 'manager';
+  }
 
-  // Department scope: a department admin holds event:assign_staff at dept level.
+  // Department scope: a department admin / faculty holds event:assign_staff at dept level.
   const dept = principal.departmentPermissions.get(event.departmentId);
-  if (dept && (dept.has('event:assign_staff') || dept.has('*'))) return;
+  if (dept && (dept.has('event:assign_staff') || dept.has('*'))) return 'manager';
 
   // Event scope: an assigned organizer may manage staff for their own event.
   const ev = principal.eventPermissions.get(event.id);
-  if (ev && (ev.has('event:assign_staff') || ev.has('*'))) return;
+  if (ev && (ev.has('event:assign_staff') || ev.has('*'))) return 'manager';
 
-  throw new ForbiddenError('You cannot manage staff for this event');
+  // Volunteer Coordinators manage only the volunteer team for this event.
+  if (ev && ev.has('volunteer:manage')) return 'volunteer';
+  if (dept && dept.has('volunteer:manage')) return 'volunteer';
+  if (principal.globalPermissions.has('volunteer:manage')) return 'volunteer';
+
+  return null;
+}
+
+function assertCanAssign(principal, event) {
+  const authority = assignmentAuthority(principal, event);
+  if (!authority) throw new ForbiddenError('You cannot manage staff for this event');
+  return authority;
+}
+
+function assertVolunteerScope(authority, assignmentType, customRoleId, permissions) {
+  if (authority !== 'volunteer') return;
+  const volunteerOnly =
+    assignmentType === 'VOLUNTEER' && !customRoleId && !(permissions?.length ?? 0);
+  if (!volunteerOnly) {
+    throw new ForbiddenError(
+      'Volunteer coordinators can only assign or remove volunteers',
+      'permission_escalation',
+    );
+  }
 }
 
 function assignmentRoleLabel(assignment) {
@@ -182,10 +212,16 @@ function writeAssignmentHistory(client, entry) {
 
 export async function listAssignments(principal, eventId) {
   const prisma = getPrisma();
-  await loadEventForAssignment(prisma, principal, eventId);
+  const event = await loadEventForAssignment(prisma, principal, eventId);
+  const authority = assertCanAssign(principal, event);
 
   const rows = await prisma.eventAssignment.findMany({
-    where: { eventId },
+    where: {
+      eventId,
+      ...(authority === 'volunteer'
+        ? { assignmentType: 'VOLUNTEER', customRoleId: null }
+        : {}),
+    },
     orderBy: [{ assignmentType: 'asc' }, { createdAt: 'asc' }],
     select: ASSIGNMENT_SELECT,
   });
@@ -196,6 +232,7 @@ export async function createAssignment(principal, eventId, input, { ip = null } 
   const prisma = getPrisma();
   const event = await loadEventForAssignment(prisma, principal, eventId);
   assertEventMutable(event);
+  const authority = assertCanAssign(principal, event);
 
   const hasType = input.assignmentType !== undefined;
   const hasCustom = input.customRoleId !== undefined;
@@ -203,6 +240,19 @@ export async function createAssignment(principal, eventId, input, { ip = null } 
     throw new ConflictError(
       'Provide exactly one of assignmentType or customRoleId',
       'invalid_assignment_role',
+    );
+  }
+
+  assertVolunteerScope(
+    authority,
+    input.assignmentType,
+    input.customRoleId,
+    input.permissions,
+  );
+  if (authority === 'volunteer' && input.userId === principal.userId) {
+    throw new ForbiddenError(
+      'Volunteer coordinators cannot assign themselves',
+      'permission_escalation',
     );
   }
 
@@ -305,6 +355,13 @@ export async function updateAssignment(principal, eventId, assignmentId, input, 
   const prisma = getPrisma();
   const event = await loadEventForAssignment(prisma, principal, eventId);
   assertEventMutable(event);
+  const authority = assertCanAssign(principal, event);
+  if (authority !== 'manager') {
+    throw new ForbiddenError(
+      'Volunteer coordinators cannot change role definitions',
+      'permission_escalation',
+    );
+  }
 
   const current = await prisma.eventAssignment.findFirst({
     where: { id: assignmentId, eventId },
@@ -453,6 +510,7 @@ export async function removeAssignment(principal, eventId, assignmentId, { ip = 
   const prisma = getPrisma();
   const event = await loadEventForAssignment(prisma, principal, eventId);
   assertEventMutable(event);
+  const authority = assertCanAssign(principal, event);
 
   const assignment = await prisma.eventAssignment.findFirst({
     where: { id: assignmentId, eventId },
@@ -466,6 +524,7 @@ export async function removeAssignment(principal, eventId, assignmentId, { ip = 
     },
   });
   if (!assignment) throw new NotFoundError('Assignment not found');
+  assertVolunteerScope(authority, assignment.assignmentType, assignment.customRoleId);
 
   const roleLabel = assignmentRoleLabel(assignment);
 
