@@ -198,6 +198,8 @@ Never commit `.env` or any real secret.
 | [docs/MASTER-PROMPT.md](docs/MASTER-PROMPT.md) | **Start here for any new AI-agent session.** Repo rules, architecture, DoD, Git/GitHub push protocol. |
 | [AI_AGENT_PROMPT_PACK.md](AI_AGENT_PROMPT_PACK.md) | Step-by-step build prompts and approval gates. |
 
+Deployment: see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for the Neon + Render + Vercel + EAS step-by-step runbook, Docker/Render blueprint, and the `npm run admin:create` first-super-admin bootstrap.
+
 Additional docs: `docs/CHANGELOG.md` records notable changes. `PROJECT_CONTEXT.md` §13 documentation set is complete except for a deployed backup/restore procedure, which depends on a hosting decision (`D-15`).
 
 ## Working rules for contributors and AI agents `[CONFIRMED]`

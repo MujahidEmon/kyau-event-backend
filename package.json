@@ -19,6 +19,7 @@
     "prisma:deploy": "prisma migrate deploy",
     "prisma:studio": "prisma studio",
     "prisma:seed": "node prisma/seed.js",
+    "admin:create": "node scripts/create-super-admin.mjs",
     "db:check": "node --env-file=.env scripts/db-check.js",
     "docs:pdf": "node scripts/build-workflow-pdf.mjs"
   },
@@ -36,6 +37,7 @@
     "nodemailer": "^10.6.8",
     "pino": "^9.0.0",
     "pino-http": "^10.0.0",
+    "prisma": "^6.19.3",
     "qrcode": "^1.5.4",
     "rate-limit-redis": "^4.3.1",
     "redis": "^4.7.1",
@@ -48,7 +50,6 @@
     "eslint": "^9.0.0",
     "globals": "^15.0.0",
     "pino-pretty": "^11.0.0",
-    "prisma": "^6.0.0",
     "supertest": "^7.0.0",
     "vitest": "^3.0.0"
   }
