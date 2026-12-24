@@ -8,6 +8,7 @@ import {
 } from './support/payment-review.helpers.js';
 import {
   verifyPaymentSchema,
+  bulkVerifyPaymentsSchema,
   rejectPaymentSchema,
   requestResubmissionSchema,
   reviewNoteSchema,
@@ -73,6 +74,23 @@ describe('review payload validation', () => {
     expect(verifyPaymentSchema.safeParse({}).success).toBe(true);
     expect(verifyPaymentSchema.safeParse({ note: 'checked' }).success).toBe(true);
     expect(verifyPaymentSchema.safeParse({ decision: 'VERIFY' }).success).toBe(false);
+  });
+
+  it('verify accepts an explicit approvePending flag only as a boolean', () => {
+    expect(verifyPaymentSchema.safeParse({ approvePending: true }).success).toBe(true);
+    expect(verifyPaymentSchema.safeParse({ approvePending: false }).success).toBe(true);
+    expect(verifyPaymentSchema.safeParse({ approvePending: 'yes' }).success).toBe(false);
+  });
+
+  it('bulk verify requires either submissionIds or allPending, not both', () => {
+    const uuid = '11111111-1111-4111-8111-111111111111';
+    expect(bulkVerifyPaymentsSchema.safeParse({ submissionIds: [uuid] }).success).toBe(true);
+    expect(bulkVerifyPaymentsSchema.safeParse({ allPending: true, approvePending: true }).success).toBe(true);
+    expect(bulkVerifyPaymentsSchema.safeParse({}).success).toBe(false);
+    expect(bulkVerifyPaymentsSchema.safeParse({ allPending: false }).success).toBe(false);
+    expect(bulkVerifyPaymentsSchema.safeParse({ submissionIds: [uuid], allPending: true }).success).toBe(false);
+    expect(bulkVerifyPaymentsSchema.safeParse({ submissionIds: [] }).success).toBe(false);
+    expect(bulkVerifyPaymentsSchema.safeParse({ submissionIds: ['not-a-uuid'] }).success).toBe(false);
   });
 
   it('note requires content', () => {

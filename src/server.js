@@ -1,10 +1,13 @@
-import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { connectDatabase, disconnectDatabase } from './config/prisma.js';
-import { closeRateLimitStore } from './config/rate-limit-store.js';
+import { closeRateLimitStore, connectRateLimitStore } from './config/rate-limit-store.js';
 import { startEmailWorker, stopEmailWorker } from './modules/email/email.worker.js';
 
+// Connect the shared rate-limit store first: limiters choose their store when the
+// app module loads, so `app.js` is imported only after the connection attempt.
+await connectRateLimitStore();
+const { createApp } = await import('./app.js');
 const app = createApp();
 
 function listenOnPort(port) {

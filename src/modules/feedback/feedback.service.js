@@ -80,16 +80,40 @@ export async function getForm(principal, eventId) {
   return form ?? { eventId, isEnabled: false, questions: [] };
 }
 
-/** Replace an event's feedback form (blocked once submissions exist). */
+/** True when `next` describes exactly the stored questions, in the same order. */
+function sameQuestions(stored, next) {
+  const shape = (q) =>
+    JSON.stringify([q.label, q.questionType, q.options?.length ? q.options : null, Boolean(q.isRequired)]);
+  const ordered = [...next].sort((a, b) => a.orderIndex - b.orderIndex);
+  return stored.length === ordered.length && stored.every((q, i) => shape(q) === shape(ordered[i]));
+}
+
+/** Replace an event's feedback form (only open/close once submissions exist). */
 export async function upsertForm(principal, eventId, input, { ip } = {}) {
   const prisma = getPrisma();
   await assertEventPermission(principal, eventId, ['event:update']);
 
   const existing = await prisma.eventFeedbackForm.findUnique({
     where: { eventId },
-    select: { id: true, _count: { select: { submissions: true } } },
+    select: {
+      id: true,
+      questions: { orderBy: [{ orderIndex: 'asc' }, { createdAt: 'asc' }] },
+      _count: { select: { submissions: true } },
+    },
   });
   if (existing && existing._count.submissions > 0) {
+    // Answers belong to the current questions, so those are frozen, but staff can
+    // still open or close the form.
+    if (sameQuestions(existing.questions, input.questions)) {
+      await prisma.$transaction(async (tx) => {
+        await tx.eventFeedbackForm.update({ where: { eventId }, data: { isEnabled: input.isEnabled } });
+        await recordAudit(
+          { actorId: principal.userId, action: 'feedback.form.toggle', targetType: 'event', targetId: eventId, after: { isEnabled: input.isEnabled }, ip },
+          tx,
+        );
+      });
+      return getForm(principal, eventId);
+    }
     throw new ConflictError('Cannot change the feedback form after submissions exist', 'feedback_has_submissions');
   }
 
@@ -246,7 +270,7 @@ export async function submitFeedback(userId, eventId, input) {
   }
 }
 
-/** Organizer summary: per-question aggregates, no participant identities. */
+/** Organizer summary: aggregates and anonymous comments, no participant identities. */
 export async function summary(principal, eventId) {
   const prisma = getPrisma();
   await assertEventPermission(principal, eventId, ['feedback:read_summary']);
@@ -290,8 +314,10 @@ export async function summary(principal, eventId) {
       }
       return { ...base, counts };
     }
-    // TEXT: count only (no verbatim exposure in the summary).
-    return base;
+    // TEXT: the comments themselves, without names. Sorted by content so the
+    // order does not hint at who wrote what.
+    const comments = q.answers.map((a) => a.value?.trim()).filter(Boolean).sort();
+    return { ...base, comments };
   });
 
   return { eventId, submissions: form._count.submissions, questions };

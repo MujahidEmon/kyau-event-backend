@@ -148,7 +148,7 @@ const schemas = {
       eventId: { type: 'string', format: 'uuid' },
       registrationId: { type: 'string', format: 'uuid' },
       status: { type: 'string', enum: ['ACTIVE', 'REVOKED', 'USED'] },
-      token: { type: 'string', description: 'Opaque 256-bit token. Returned to the owner only; contains no personal data.' },
+      token: { type: 'string', description: 'Fixed HMAC-signed ticket QR token (t1.<ticketId>.<issuedAtMs>.<hmac>). Identical in app, web, and email; carries no personal data.' },
       qrPayload: { type: 'string', description: 'Identical to token — the value to encode in the QR.' },
     },
   },
@@ -198,6 +198,18 @@ const schemas = {
     },
   },
 };
+
+const reportPdf = (summary, description) => ({
+  parameters: [idParam('eventId', 'Event id')],
+  get: {
+    tags: ['Reports'], summary, security: [bearerAuth], description,
+    responses: {
+      200: { description: 'PDF file', content: { 'application/pdf': { schema: { type: 'string', format: 'binary' } } } },
+      ...responses.forbidden(),
+      ...responses.notFound(),
+    },
+  },
+});
 
 export const openapiSpec = {
   openapi: '3.0.3',
@@ -310,8 +322,8 @@ export const openapiSpec = {
       get: { tags: ['Users'], summary: 'Own profile', security: [bearerAuth], responses: { ...responses.ok({ type: 'object' }), ...responses.unauthorized() } },
       patch: {
         tags: ['Users'], summary: 'Update own profile', security: [bearerAuth],
-        description: 'Allow-list: fullName, email, phone (contact no). Protected fields (status, roles, passwordHash) are rejected with 400.',
-        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { fullName: { type: 'string' }, email: { type: 'string', format: 'email' }, phone: { type: 'string' } } } } } },
+        description: 'Allow-list: fullName, email, phone (contact no). Changing the email also requires currentPassword. Protected fields (status, roles, passwordHash) are rejected with 400.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { fullName: { type: 'string' }, email: { type: 'string', format: 'email' }, currentPassword: { type: 'string' }, phone: { type: 'string' } } } } } },
         responses: { ...responses.ok({ type: 'object' }), ...responses.badRequest(), ...responses.unauthorized() },
       },
     },
@@ -587,8 +599,8 @@ export const openapiSpec = {
       parameters: [idParam('eventId', 'Event id')],
       post: {
         tags: ['Registrations'], summary: 'Register (self)', security: [bearerAuth],
-        description: 'The participant is derived from the token — a userId in the body is rejected. Capacity and duplicates are enforced transactionally.',
-        requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { answers: { type: 'array', items: { type: 'object', properties: { formFieldId: { type: 'string', format: 'uuid' }, value: { type: 'string' }, valueJson: {} } } }, documentMediaIds: { type: 'array', items: { type: 'string', format: 'uuid' } } } } } } },
+        description: 'The participant is derived from the token — a userId in the body is rejected. Capacity and duplicates are enforced transactionally; a full event returns 409 (no waiting list). Tours that ask for consent need consentAccepted: true.',
+        requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { answers: { type: 'array', items: { type: 'object', properties: { formFieldId: { type: 'string', format: 'uuid' }, value: { type: 'string' }, valueJson: {} } } }, documentMediaIds: { type: 'array', items: { type: 'string', format: 'uuid' } }, consentAccepted: { type: 'boolean' } } } } } },
         responses: { ...responses.created({ $ref: '#/components/schemas/Registration' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.conflict(), ...responses.unprocessable() },
       },
       get: { tags: ['Registrations'], summary: 'List registrations (staff)', security: [bearerAuth], parameters: [...pagination, { name: 'status', in: 'query', schema: { type: 'string' } }, { name: 'paymentStatus', in: 'query', schema: { type: 'string' } }, { name: 'q', in: 'query', schema: { type: 'string' } }], responses: { ...responses.ok({ $ref: '#/components/schemas/Registration' }, { array: true }), ...responses.notFound() } },
@@ -614,10 +626,6 @@ export const openapiSpec = {
       parameters: [idParam()],
       get: { tags: ['Registrations'], summary: 'Registration status history', security: [bearerAuth], responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.notFound() } },
     },
-    '/registrations/{id}/cancel': {
-      parameters: [idParam()],
-      post: { tags: ['Registrations'], summary: 'Cancel own registration', security: [bearerAuth], description: 'Allowed before the event starts; revokes the ticket and releases capacity.', requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { reason: { type: 'string' } } } } } }, responses: { ...responses.ok({ $ref: '#/components/schemas/Registration' }), ...responses.conflict(), ...responses.unprocessable() } },
-    },
     '/registrations/{id}/approve': {
       parameters: [idParam()],
       post: { tags: ['Registrations'], summary: 'Approve a registration', security: [bearerAuth], description: 'Cascades to CONFIRMED (and issues a ticket) only if payment is satisfied.', responses: { ...responses.ok({ $ref: '#/components/schemas/Registration' }), ...responses.forbidden(), ...responses.conflict() } },
@@ -626,17 +634,13 @@ export const openapiSpec = {
       parameters: [idParam()],
       post: { tags: ['Registrations'], summary: 'Reject a registration', security: [bearerAuth], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 3 } } } } } }, responses: { ...responses.ok({ $ref: '#/components/schemas/Registration' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.conflict() } },
     },
-    '/registrations/{id}/waitlist': {
-      parameters: [idParam()],
-      post: { tags: ['Registrations'], summary: 'Waitlist (unavailable)', security: [bearerAuth], description: 'Not enabled — decision D-B pending.', responses: { ...responses.unavailable() } },
-    },
 
     // ------------------------------------------------------------- Tickets
     '/registrations/{id}/ticket': {
       parameters: [idParam()],
       get: {
         tags: ['Tickets'], summary: 'View own ticket', security: [bearerAuth],
-        description: 'Returns the opaque 256-bit token to its owner. Refreshes the active token on each call, so a previous screenshot stops working. 409 unless the registration is CONFIRMED.',
+        description: 'Returns the ticket\'s fixed signed QR token to its owner (same value on every fetch and in the ticket email). 409 unless the registration is CONFIRMED.',
         responses: { ...responses.ok({ $ref: '#/components/schemas/Ticket' }), ...responses.notFound(), ...responses.conflict() },
       },
     },
@@ -644,7 +648,7 @@ export const openapiSpec = {
       parameters: [idParam()],
       post: {
         tags: ['Tickets'], summary: 'Send or resend the ticket email', security: [bearerAuth],
-        description: 'Queues a fresh ticket email with an inline + attached QR code for the confirmed registration owner (staff in event scope may also trigger it). Returns the delivery status and whether a provider is configured.',
+        description: 'Queues a fresh ticket email with an inline + attached QR code using the same fixed signed token shown in the app. For the confirmed registration owner (staff in event scope may also trigger it). Returns the delivery status and whether a provider is configured.',
         responses: { ...responses.ok({ type: 'object' }), ...responses.notFound(), ...responses.conflict() },
       },
     },
@@ -652,7 +656,7 @@ export const openapiSpec = {
       parameters: [idParam()],
       get: {
         tags: ['Tickets'], summary: 'Preview the ticket email', security: [bearerAuth],
-        description: 'Returns the rendered ticket email HTML (with the QR inline) for a confirmed registration. Owner or staff in event scope.',
+        description: 'Returns the rendered ticket email HTML (with the same fixed QR token shown in the app) for a confirmed registration. Owner or staff in event scope.',
         responses: { ...responses.ok({ type: 'object' }), ...responses.notFound(), ...responses.conflict() },
       },
     },
@@ -732,6 +736,15 @@ export const openapiSpec = {
       parameters: [idParam('eventId', 'Event id')],
       get: { tags: ['Payments'], summary: 'List event payment submissions (verifier)', security: [bearerAuth], parameters: [...pagination, { name: 'status', in: 'query', schema: { type: 'string' } }], responses: { ...responses.ok({ type: 'object' }, { array: true }), ...responses.notFound() } },
     },
+    '/events/{eventId}/payment-submissions/bulk-verify': {
+      parameters: [idParam('eventId', 'Event id')],
+      post: {
+        tags: ['Payments'], summary: 'Verify many payment submissions (assigned verifier)', security: [bearerAuth],
+        description: 'Verify explicit submission ids or every pending (SUBMITTED/UNDER_REVIEW) submission for the event (up to 500). Each item is an independent decision; per-item results are returned. With approvePending=true a PENDING registration is approved together with verification so it confirms, issues a ticket, and queues the ticket email.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { submissionIds: { type: 'array', items: { type: 'string', format: 'uuid' }, maxItems: 500 }, allPending: { type: 'boolean' }, note: { type: 'string' }, approvePending: { type: 'boolean' } }, oneOf: [{ required: ['submissionIds'] }, { required: ['allPending'] }] } } } },
+        responses: { ...responses.ok({ type: 'object' }), ...responses.badRequest(), ...responses.forbidden(), ...responses.notFound() },
+      },
+    },
     '/registrations/{id}/payments': {
       parameters: [idParam()],
       post: {
@@ -752,7 +765,7 @@ export const openapiSpec = {
     },
     '/payment-submissions/{id}/verify': {
       parameters: [idParam()],
-      post: { tags: ['Payments'], summary: 'Verify a payment (assigned verifier)', security: [bearerAuth], description: 'Confirming the registration requires BOTH approval and verified payment.', requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { note: { type: 'string' } } } } } }, responses: { ...responses.ok({ type: 'object' }), ...responses.forbidden(), ...responses.conflict(), ...responses.unprocessable() } },
+      post: { tags: ['Payments'], summary: 'Verify a payment (assigned verifier)', security: [bearerAuth], description: 'Confirming the registration requires BOTH approval and verified payment. With approvePending=true a PENDING registration is approved in the same transaction so verification confirms it, issues its ticket, and queues the ticket email.', requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { note: { type: 'string' }, approvePending: { type: 'boolean' } } } } } }, responses: { ...responses.ok({ type: 'object' }), ...responses.forbidden(), ...responses.conflict(), ...responses.unprocessable() } },
     },
     '/payment-submissions/{id}/reject': {
       parameters: [idParam()],
@@ -1038,7 +1051,11 @@ export const openapiSpec = {
       parameters: [idParam()],
       get: {
         tags: ['Venues'], summary: 'Venue booking schedule', security: [bearerAuth],
-        description: 'The venue plus its upcoming APPROVED bookings, for a calendar/"booked" view.',
+        description: 'The venue plus its APPROVED bookings that touch [from, to] (default: from now on). Callers who can create events also get `bookedBy: { name, department }` on each booking.',
+        parameters: [
+          { name: 'from', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'to', in: 'query', schema: { type: 'string', format: 'date-time' } },
+        ],
         responses: { ...responses.ok({ type: 'object' }), ...responses.notFound() },
       },
     },
@@ -1152,6 +1169,11 @@ export const openapiSpec = {
         },
       },
     },
+
+    '/events/{eventId}/reports/summary.pdf': reportPdf('Event summary as PDF', 'Requires report:export on the event or its department.'),
+    '/events/{eventId}/reports/attendance.pdf': reportPdf('Attendance report as PDF', 'Requires report:export. Every expected participant, present or absent, with check-in date, time, method and who checked them in.'),
+    '/events/{eventId}/reports/participants.pdf': reportPdf('Participants report as PDF', 'Requires report:export or registration:export.'),
+    '/events/{eventId}/reports/payments.pdf': reportPdf('Payments report as PDF', 'Requires payment:read_assigned. Includes amounts and transaction ids.'),
 
     // ---------------------------------------------------------------- Media
     '/media/uploads': {

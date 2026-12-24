@@ -250,6 +250,16 @@ suite('Reports integration (real DB)', () => {
     expect(audit.actorId).toBe(ids.organizer);
   });
 
+  it('PDF downloads are audited', async () => {
+    const res = await request(app)
+      .get(`/api/v1/events/${ids.event}/reports/attendance.pdf`)
+      .set('Authorization', `Bearer ${await helpers.token(ids.organizer)}`);
+    expect(res.status).toBe(200);
+    const audit = await prisma.auditLog.findFirst({ where: { action: 'report.export', targetId: ids.event }, orderBy: { createdAt: 'desc' } });
+    // Two confirmed participants are listed; one of them checked in.
+    expect(audit.afterSummary).toMatchObject({ report: 'attendance', format: 'pdf', rows: 2 });
+  });
+
   it('CSV export enforces the same permissions (student denied)', async () => {
     const token = await helpers.token(ids.student);
     const res = await request(app).get(`/api/v1/events/${ids.event}/reports/participants.csv`).set(auth(token));

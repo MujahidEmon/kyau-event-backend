@@ -19,6 +19,8 @@ export const updateMeSchema = z
   .object({
     fullName: z.string().trim().min(2).max(120).optional(),
     email: z.string().trim().email('Enter a valid email address').max(254).optional(),
+    // Required only when the email (the sign-in name) changes.
+    currentPassword: z.string().min(1).max(128).optional(),
     phone: z
       .union([
         z.string().trim().min(6).max(20),
@@ -27,6 +29,7 @@ export const updateMeSchema = z
       ])
       .transform((value) => (value === '' || value === null ? null : value))
       .optional(),
+    avatarMediaId: z.string().uuid().nullable().optional(),
   })
   .strict()
   .superRefine((data, ctx) => {

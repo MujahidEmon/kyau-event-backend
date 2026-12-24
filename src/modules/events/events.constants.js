@@ -29,7 +29,9 @@ export const EVENT_TRANSITIONS = Object.freeze({
   submit: { from: ['DRAFT', 'REJECTED'], to: 'PENDING_HOD_APPROVAL' },
   hod_approve: { from: ['PENDING_HOD_APPROVAL'], to: 'PENDING_SUPER_ADMIN_APPROVAL' },
   hod_reject: { from: ['PENDING_HOD_APPROVAL'], to: 'REJECTED' },
-  approve: { from: ['PENDING_SUPER_ADMIN_APPROVAL', 'SUBMITTED'], to: 'APPROVED' },
+  // Final approval publishes the event immediately; APPROVED remains for
+  // legacy rows created before one-step approval.
+  approve: { from: ['PENDING_SUPER_ADMIN_APPROVAL', 'SUBMITTED'], to: 'PUBLISHED' },
   reject: { from: ['PENDING_SUPER_ADMIN_APPROVAL', 'SUBMITTED'], to: 'REJECTED' },
   publish: { from: ['APPROVED'], to: 'PUBLISHED' },
   cancel: { from: ['DRAFT', 'SUBMITTED', 'PENDING_HOD_APPROVAL', 'PENDING_SUPER_ADMIN_APPROVAL', 'APPROVED', 'PUBLISHED'], to: 'CANCELLED' },

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { waitForCondition } from './helpers/wait.js';
 
 const dbUrl = process.env.TEST_DATABASE_URL || '';
 const suite = dbUrl ? describe : describe.skip;
@@ -140,14 +141,16 @@ suite('Tickets integration (real DB)', () => {
     expect(res.body.code).toBe('registration_not_confirmed');
   });
 
-  it('returns the opaque token to the owner with no PII and no hash', async () => {
+  it('returns the fixed signed QR token to the owner with no PII and no hash', async () => {
     const event = await makeFreeEvent();
     const reg = await registerFor(ids.payer, event.id);
     const token = await helpers.token(ids.payer);
 
     const res = await request(app).get(`/api/v1/registrations/${reg.body.data.id}/ticket`).set('Authorization', `Bearer ${token}`);
     expect(res.status).toBe(200);
-    expect(res.body.data.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(res.body.data.token).toMatch(
+      /^t1\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.\d+\.[A-Za-z0-9_-]{43}$/i,
+    );
     expect(res.body.data.qrPayload).toBe(res.body.data.token);
 
     const body = JSON.stringify(res.body).toLowerCase();
@@ -158,9 +161,13 @@ suite('Tickets integration (real DB)', () => {
     expect(body).not.toContain('paid');
 
     const dbTicket = await prisma.ticket.findFirst({ where: { registrationId: reg.body.data.id } });
-    // The returned token is not the stored hash.
+    // The returned QR token is derived from the ticket row, not the stored hash.
     expect(res.body.data.token).not.toBe(dbTicket.tokenHash);
     expect(dbTicket.tokenHash).toMatch(/^[a-f0-9]{64}$/);
+
+    // Same deterministic token used for the ticket email.
+    const { ticketQrTokenForTicket } = await import('../src/modules/attendance/tickets.service.js');
+    expect(res.body.data.token).toBe(ticketQrTokenForTicket(dbTicket));
   });
 
   it('binds the ticket to exactly one event and registration', async () => {
@@ -187,16 +194,20 @@ suite('Tickets integration (real DB)', () => {
     expect(res.status).toBe(404);
   });
 
-  it('refreshes the token on re-fetch so old screenshots stop working', async () => {
+  it('returns the same fixed QR token on re-fetch (the student cannot change it)', async () => {
     const event = await makeFreeEvent();
     const reg = await registerFor(ids.payer, event.id);
     const token = await helpers.token(ids.payer);
 
     const first = await request(app).get(`/api/v1/registrations/${reg.body.data.id}/ticket`).set('Authorization', `Bearer ${token}`);
+    const before = await prisma.ticket.findFirst({ where: { registrationId: reg.body.data.id } });
     const second = await request(app).get(`/api/v1/registrations/${reg.body.data.id}/ticket`).set('Authorization', `Bearer ${token}`);
+    const after = await prisma.ticket.findFirst({ where: { registrationId: reg.body.data.id } });
 
     expect(first.body.data.ticketId).toBe(second.body.data.ticketId);
-    expect(first.body.data.token).not.toBe(second.body.data.token);
+    expect(first.body.data.token).toBe(second.body.data.token);
+    expect(first.body.data.qrPayload).toBe(second.body.data.qrPayload);
+    expect(after.tokenHash).toBe(before.tokenHash);
   });
 
   it('staff can reissue, which revokes the old ticket and preserves the chain', async () => {
@@ -214,6 +225,7 @@ suite('Tickets integration (real DB)', () => {
       .set('Authorization', `Bearer ${staffToken}`);
     expect(reissued.status).toBe(200);
     expect(reissued.body.data.ticketId).not.toBe(first.body.data.ticketId);
+    expect(reissued.body.data.token).not.toBe(first.body.data.token);
 
     const oldTicket = await prisma.ticket.findUnique({ where: { id: first.body.data.ticketId } });
     expect(oldTicket.status).toBe('REVOKED');
@@ -222,6 +234,13 @@ suite('Tickets integration (real DB)', () => {
     const newTicket = await prisma.ticket.findUnique({ where: { id: reissued.body.data.ticketId } });
     expect(newTicket.status).toBe('ACTIVE');
     expect(newTicket.reissuedFromId).toBe(oldTicket.id);
+
+    // The new ticket is emailed even though the first one already was.
+    const emailed = await waitForCondition(async () => {
+      const mail = await prisma.emailOutbox.findUnique({ where: { dedupeKey: `ticket:${newTicket.registrationId}` } });
+      return mail !== null && mail.nextAttemptAt >= newTicket.issuedAt;
+    });
+    expect(emailed).toBe(true);
 
     // Two rows exist for this registration (revoked + active).
     const all = await prisma.ticket.findMany({ where: { registrationId: reg.body.data.id } });
@@ -239,19 +258,6 @@ suite('Tickets integration (real DB)', () => {
       .post(`/api/v1/tickets/${t.body.data.ticketId}/reissue`)
       .set('Authorization', `Bearer ${ownerToken}`);
     expect(res.status).toBe(403);
-  });
-
-  it('cancelling a registration revokes its active ticket', async () => {
-    const event = await makeFreeEvent();
-    const reg = await registerFor(ids.payer, event.id);
-    const token = await helpers.token(ids.payer);
-    await request(app).get(`/api/v1/registrations/${reg.body.data.id}/ticket`).set('Authorization', `Bearer ${token}`);
-
-    const cancel = await request(app).post(`/api/v1/registrations/${reg.body.data.id}/cancel`).set('Authorization', `Bearer ${token}`).send({});
-    expect(cancel.status).toBe(200);
-
-    const ticket = await prisma.ticket.findFirst({ where: { registrationId: reg.body.data.id } });
-    expect(ticket.status).toBe('REVOKED');
   });
 
   it('a paid registration gets a ticket only after payment is verified', async () => {

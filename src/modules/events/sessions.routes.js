@@ -27,7 +27,7 @@ eventSessionsRouter.use(authenticate());
 eventSessionsRouter.get(
   '/:eventId/sessions',
   validate({ params: eventIdParamsSchema }),
-  policy(['event:read_dept', 'event:read_assigned'], { mode: 'any', scope: 'any' }),
+  policy(['event:read_dept', 'event:read_assigned', 'event:read_public'], { mode: 'any', scope: 'any' }),
   controller.listSessions,
 );
 
@@ -56,7 +56,7 @@ eventSessionsRouter.delete(
 eventSessionsRouter.get(
   '/:eventId/speakers',
   validate({ params: eventIdParamsSchema }),
-  policy(['event:read_dept', 'event:read_assigned'], { mode: 'any', scope: 'any' }),
+  policy(['event:read_dept', 'event:read_assigned', 'event:read_public'], { mode: 'any', scope: 'any' }),
   controller.listSpeakers,
 );
 

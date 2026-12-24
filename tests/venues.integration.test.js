@@ -129,7 +129,7 @@ async function createEvent(overrides, token) {
   return request(app).post('/api/v1/events').set(auth(t)).send(eventBody(overrides));
 }
 
-/** Make an event publishable: submit → approve(super) → approved. */
+/** Submit → Super Admin approval, which publishes directly. */
 async function driveToApproved(eventId) {
   const hod = await helpers.token(ids.hodA);
   const su = await helpers.token(ids.su);
@@ -392,7 +392,7 @@ suite('Venues & room allocation (real DB)', () => {
   });
 
   // ------------------------------------------------------------- PUBLISH
-  it('approving an event automatically books its managed venue and allows publishing', async () => {
+  it('approving an event automatically books its managed venue and publishes it', async () => {
     const su = await helpers.token(ids.su);
     const venue = await createVenue(su, { name: 'VEN Publish Room', departmentId: ids.d1 });
     const start = new Date(Date.now() + 40 * 864e5);
@@ -407,22 +407,21 @@ suite('Venues & room allocation (real DB)', () => {
 
     await driveToApproved(eventId);
 
-    // Approval books the managed venue automatically.
+    // Approval books the managed venue and publishes directly.
     const booked = await request(app).get(`/api/v1/venues/${venue.body.data.id}`).set(auth(su));
     expect(booked.body.data.nextBooking?.eventId).toBe(eventId);
 
-    const hod = await helpers.token(ids.hodA);
-    const res = await request(app).post(`/api/v1/events/${eventId}/publish`).set(auth(hod));
-    expect(res.status).toBe(200);
-    expect(res.body.data.status).toBe('PUBLISHED');
+    const event = await request(app).get(`/api/v1/events/${eventId}`).set(auth(su));
+    expect(event.body.data.status).toBe('PUBLISHED');
+    expect(event.body.data.publishedAt).toBeTruthy();
   });
 
   it('an event can still be published with a free-text venue only', async () => {
     const created = await createEvent({ venue: 'Outside Campus Ground', visibility: 'PUBLIC' });
     const eventId = created.body.data.id;
     await driveToApproved(eventId);
-    const hod = await helpers.token(ids.hodA);
-    const res = await request(app).post(`/api/v1/events/${eventId}/publish`).set(auth(hod));
+    const su = await helpers.token(ids.su);
+    const res = await request(app).get(`/api/v1/events/${eventId}`).set(auth(su));
     expect(res.status).toBe(200);
     expect(res.body.data.status).toBe('PUBLISHED');
   });

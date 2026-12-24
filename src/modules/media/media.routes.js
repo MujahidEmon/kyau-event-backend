@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authenticate } from '../../middlewares/authenticate.js';
+import { validate } from '../../middlewares/validate.js';
 import { uploadSingle } from '../../middlewares/upload.js';
 import { success, created } from '../../utils/response.js';
 import { z } from 'zod';
@@ -8,7 +9,7 @@ import { uploadMedia, getMediaContent, getOwnedMedia } from './media.service.js'
 export const mediaRouter = Router();
 
 const uploadMetaSchema = z.object({
-  purpose: z.enum(['EVENT_COVER', 'PAYMENT_PROOF', 'REGISTRATION_DOCUMENT', 'SPEAKER_PHOTO', 'OTHER']),
+  purpose: z.enum(['EVENT_COVER', 'PAYMENT_PROOF', 'REGISTRATION_DOCUMENT', 'SPEAKER_PHOTO', 'PROFILE_PHOTO', 'OTHER']),
 });
 
 mediaRouter.post(
@@ -47,8 +48,10 @@ mediaRouter.post(
   },
 );
 
-mediaRouter.get('/:id/content', authenticate(), async (req, res) => {
-  const file = await getMediaContent(req.auth.userId, req.params.id);
+const mediaIdParams = validate({ params: z.object({ id: z.string().uuid() }) });
+
+mediaRouter.get('/:id/content', authenticate(), mediaIdParams, async (req, res) => {
+  const file = await getMediaContent(req.principal, req.validated.params.id);
   res.setHeader('Content-Type', file.contentType);
   res.setHeader('Content-Length', String(file.buffer.length));
   res.setHeader('Cache-Control', 'private, max-age=300');
@@ -56,8 +59,8 @@ mediaRouter.get('/:id/content', authenticate(), async (req, res) => {
   return res.status(200).send(file.buffer);
 });
 
-mediaRouter.get('/:id', authenticate(), async (req, res) => {
-  const asset = await getOwnedMedia(req.auth.userId, req.params.id);
+mediaRouter.get('/:id', authenticate(), mediaIdParams, async (req, res) => {
+  const asset = await getOwnedMedia(req.auth.userId, req.validated.params.id);
   // Never expose a public URL; private files are served through an
   // access-checked pathway. Metadata only.
   return success(res, {

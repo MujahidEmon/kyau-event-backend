@@ -102,6 +102,7 @@ npm run dev
 | `npm run prisma:deploy` | Apply migrations in CI/production |
 | `npm run prisma:studio` | Open Prisma Studio |
 | `npm run prisma:seed` | Run the seed script |
+| `npm run seed:people` | Preview the real accounts to create; add `-- --apply` to create them |
 
 ### Environment variables
 

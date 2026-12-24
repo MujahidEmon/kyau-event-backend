@@ -11,6 +11,90 @@ describes what is implemented today; this file records when it changed.
 
 ## [Unreleased]
 
+### 2026-12-24 — Real accounts seed
+
+- `npm run seed:people` creates the accounts listed in `prisma/seed-data/people.json`
+  (git-ignored) with a random password each. Existing accounts are never changed.
+
+### 2026-12-24 — Super Admin reviews only; venue booker; PDF reports
+
+- On an event somebody else created, a Super Admin can read, approve and reject
+  (reason required) but not edit, cancel or run it: `403 super_admin_review_only`.
+  Events they created themselves are unchanged, and another role or an event
+  assignment still counts. This overrides the Super Admin column in
+  `ROLE-PERMISSIONS.md` §5.
+- `GET /auth/me`: for a Super Admin, `scopes.global` no longer contains `*`, and
+  `scopes.events` lists their own events. `permissions` is unchanged.
+- `GET /venues/{id}/schedule` adds `bookedBy` for people who can create events.
+- New PDF reports: `/events/{id}/reports/{summary,attendance,participants,payments}.pdf`.
+
+### 2026-12-23 — pre-launch fixes; no waiting list, self-cancellation or refunds
+
+This entry overrides older documents that describe the features below.
+
+**Not in this version**
+- Waiting list: `POST /registrations/{id}/waitlist` and `registration:waitlist` are
+  removed, `allowWaitlist` is accepted but always `false`, and a full event returns
+  `409 capacity_exceeded`. Staff can still approve or reject old WAITLISTED rows.
+- Participants cannot cancel: `POST /registrations/{id}/cancel` and
+  `registration:cancel_self` are removed. Staff can still cancel a whole event.
+- No refunds: a registration whose payment is VERIFIED cannot be rejected
+  (`409 payment_already_verified`). Unpaid APPROVED registrations now can be.
+
+**Clients must now send**
+- `currentPassword` with `PATCH /users/me` when the email changes.
+- `reference` (TrxID) with every payment; `paymentInfo` alone is refused.
+- `consentAccepted: true` when registering for a tour with `consentRequired`.
+
+**Fixed**
+- Client IPs behind Render/Cloudflare (`TRUST_PROXY`), rate limits per verified user,
+  and a Redis limiter store that is really used when `REDIS_URL` is set.
+- Approval: faculty edits during the Super Admin stage return to the HOD; departments
+  without an active HOD skip that stage.
+- PRIVATE and DEPARTMENT_AND_GUESTS events are enforced at registration.
+- Nobody can review their own payment.
+- Deadline and capacity (never below seats taken) stay editable after registrations.
+- A refresh token may be retried for 60 seconds after rotation; later reuse still
+  revokes the session family.
+- Certificates: Bangla text, QR/email links to the web page, in-app notice, revoked
+  when attendance is undone, `409` instead of `500` on a repeated reissue.
+- CSV export covers up to 10,000 participants instead of 100.
+- Feedback summary includes anonymous comments; a used form can be opened or closed.
+- Uploads are checked by content; reviewers can open registration documents.
+- Volunteer coordinators no longer see other people's email and phone.
+- Reissued tickets are emailed; bulk certificates send in one pass.
+- Bad ids, malformed URLs and similar client mistakes return 4xx instead of 500.
+- Tests can no longer read real database, email or storage settings from `.env`.
+
+### 2026-12-23 — fixed ticket QR shared by app and email
+
+- `GET /registrations/{id}/ticket` no longer rotates the token per fetch. All
+  surfaces (mobile app, web, ticket email, and email preview) render the same
+  deterministic HMAC-signed token bound to the ticket row (`t1.<ticketId>.<issuedAtMs>.<hmac>`).
+  A participant cannot change the QR; staff reissue/revoke still invalidates it.
+- Check-in verifies the signed token and ticket row (`id` + `issued_at`) while
+  retaining the legacy `token_hash` path as a backstop.
+- Mobile tickets screen: removed the “Refresh QR code” action and rotating-QR
+  copy; web/mobile ticket copy now states the QR matches the email.
+
+### 2026-12-23 — payment verification UX: confirm-on-verify + bulk verify
+
+- `POST /payment-submissions/{id}/verify` accepts optional `approvePending`.
+  With `approvePending: true`, a still-`PENDING` registration is explicitly
+  approved in the same transaction, so the confirmation cascade issues the
+  ticket and queues its email. Plain verify (default) still leaves `PENDING`
+  untouched (two-stage rule preserved; both paths tested).
+- New `POST /events/{eventId}/payment-submissions/bulk-verify`: verifies
+  explicit `submissionIds` or `allPending` (up to 500) for an event with the
+  same per-item rules, returning `{ total, verified, failed, confirmed, results }`.
+  Ticket-email outbox processing is kicked once per batch rather than per item.
+- `GET /events/{eventId}/payment-submissions` now includes the registration
+  `status` and `paymentStatus` so verifier queues can show approval state.
+- Web and mobile verifier UIs expose "Verify & approve", Send Ticket after
+  verification, row-level Send Ticket on confirmed+verified rows, search on the
+  web queue, 50-row pages, row selection, bulk verify, and next/previous
+  submission navigation.
+
 ### 2026-12-14 — departments seed
 
 Seeded the ten academic departments with stable codes: `ENG`, `CSE`, `BBA`,

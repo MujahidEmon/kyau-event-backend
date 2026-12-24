@@ -5,7 +5,7 @@ import {
   UnprocessableError,
 } from '../../utils/app-error.js';
 import { hashToken } from '../../utils/crypto.js';
-import { parseEmailQrToken } from './tickets.service.js';
+import { parseTicketQrToken } from './tickets.service.js';
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
 import { assertEventPermission, can } from '../access-control/access-control.service.js';
@@ -74,22 +74,22 @@ export async function checkInWithQr(principal, eventId, rawToken, { ip = null } 
   assertEventOpen(event);
 
   const tokenHash = hashToken(rawToken);
-  const emailToken = parseEmailQrToken(rawToken);
+  const qrToken = parseTicketQrToken(rawToken);
 
   return prisma.$transaction(async (tx) => {
-    // Atomic one-shot claim scoped to this event. Email QR tokens are verified
-    // by signature + ticket row; dashboard tokens by their stored hash.
+    // Atomic one-shot claim scoped to this event. Signed ticket QR tokens are
+    // verified by signature + ticket row; legacy random tokens by stored hash.
     let claimed = [];
-    if (emailToken) {
+    if (qrToken) {
       claimed = await tx.$queryRaw`
         UPDATE tickets
            SET used_at = now(), used_by = ${principal.userId}::uuid, status = 'USED'
-         WHERE id = ${emailToken.ticketId}::uuid
-           AND issued_at = ${new Date(emailToken.issuedAtMs)}
+         WHERE id = ${qrToken.ticketId}::uuid
+           AND issued_at = ${new Date(qrToken.issuedAtMs)}
            AND used_at IS NULL
            AND status = 'ACTIVE'
            AND event_id = ${eventId}::uuid
-        RETURNING id, registration_id
+         RETURNING id, registration_id
       `;
     }
     if (claimed.length === 0) {
@@ -110,13 +110,13 @@ export async function checkInWithQr(principal, eventId, rawToken, { ip = null } 
         where: {
           OR: [
             { tokenHash },
-            ...(emailToken ? [{ id: emailToken.ticketId }] : []),
+            ...(qrToken ? [{ id: qrToken.ticketId }] : []),
           ],
         },
         select: { id: true, status: true, eventId: true, usedAt: true, issuedAt: true },
       });
       if (!ticket) throw new NotFoundError('Invalid ticket');
-      if (emailToken && new Date(ticket.issuedAt).getTime() !== emailToken.issuedAtMs) {
+      if (qrToken && new Date(ticket.issuedAt).getTime() !== qrToken.issuedAtMs) {
         throw new NotFoundError('Invalid ticket');
       }
       if (ticket.eventId !== eventId) {
@@ -322,6 +322,18 @@ export async function correctAttendance(principal, attendanceId, { correctionTyp
         data: { status: 'ACTIVE', usedAt: null, usedById: null },
       });
       await tx.attendanceRecord.delete({ where: { id: attendanceId } });
+      // A certificate certifies attendance, so it cannot outlive it. If the
+      // participant is checked in again, staff can reissue the certificate.
+      const revoked = await tx.certificate.updateMany({
+        where: { registrationId: record.registrationId, status: 'ACTIVE' },
+        data: { status: 'REVOKED', revokedAt: new Date(), revokedReason: `Attendance undone: ${reason}`.slice(0, 500) },
+      });
+      if (revoked.count > 0) {
+        await recordAudit(
+          { actorId: principal.userId, action: 'certificate.revoke', targetType: 'registration', targetId: record.registrationId, after: { status: 'REVOKED', reason: 'attendance_undone' }, ip },
+          tx,
+        );
+      }
     } else if (correctionType === 'EDIT') {
       await tx.attendanceRecord.update({
         where: { id: attendanceId },

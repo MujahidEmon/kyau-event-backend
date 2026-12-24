@@ -19,7 +19,14 @@ import { recordAudit } from '../audit-logs/audit.service.js';
 async function assertTourEvent(prisma, eventId) {
   const event = await prisma.event.findUnique({
     where: { id: eventId },
-    select: { id: true, departmentId: true, category: { select: { slug: true } } },
+    select: {
+      id: true,
+      departmentId: true,
+      status: true,
+      visibility: true,
+      audience: true,
+      category: { select: { slug: true } },
+    },
   });
   if (!event) throw new NotFoundError('Event not found');
   if (event.category.slug !== 'department-tour') {
@@ -91,10 +98,23 @@ export async function getTour(principal, eventId) {
       principal.globalPermissions.has('event:read_dept') ||
       principal.globalPermissions.has('event:read_assigned') ||
       principal.globalPermissions.has('*');
-    const canRead =
+    let canRead =
       globalRead ||
       (ev && (ev.has('event:read_assigned') || ev.has('*'))) ||
       (dept && (dept.has('event:read_dept') || dept.has('*')));
+    if (!canRead && event.status === 'PUBLISHED' && event.visibility === 'PUBLIC') {
+      canRead =
+        event.audience !== 'DEPARTMENT' ||
+        Boolean(principal.departmentId && principal.departmentId === event.departmentId);
+    }
+    if (!canRead) {
+      // Registered participants can view the tour plan for their event.
+      const registration = await prisma.registration.findFirst({
+        where: { eventId, userId: principal.userId },
+        select: { id: true },
+      });
+      canRead = Boolean(registration);
+    }
     if (!canRead) throw new NotFoundError('Tour details not found');
   }
   return serializeTour(tour);

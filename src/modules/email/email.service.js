@@ -6,7 +6,9 @@ import { logger } from '../../config/logger.js';
 import { ConflictError, NotFoundError } from '../../utils/app-error.js';
 import { getPagination, buildPaginationMeta } from '../../utils/pagination.js';
 import { assertEventPermission } from '../access-control/access-control.service.js';
-import { emailQrTokenForTicket, issueTicket } from '../attendance/tickets.service.js';
+import { ticketQrTokenForTicket, issueTicket } from '../attendance/tickets.service.js';
+import { renderCertificatePdf } from '../certificates/certificate-pdf.js';
+import { certificateVerifyUrl } from '../../utils/certificate-url.js';
 import { renderEmail, renderTicketEmail } from './email.templates.js';
 
 /**
@@ -112,16 +114,68 @@ function ticketTokenForPayload(payload) {
   if (!payload || payload.ticketToken || !payload.ticketId) return payload;
   return {
     ...payload,
-    ticketToken: emailQrTokenForTicket({
+    ticketToken: ticketQrTokenForTicket({
       id: payload.ticketId,
       issuedAt: payload.ticketIssuedAt,
     }),
   };
 }
 
+/**
+ * Render the branded certificate PDF at send time and attach it to the email.
+ * Keeping the PDF out of the outbox row avoids storing large binary payloads.
+ */
+async function certificatePayloadWithPdf(payload) {
+  if (!payload || !payload.certificateId) return payload ?? {};
+  try {
+    const certificate = await getPrisma().certificate.findUnique({
+      where: { id: payload.certificateId },
+      select: {
+        certificateNumber: true,
+        recipientName: true,
+        eventTitle: true,
+        issuedAt: true,
+        verificationCode: true,
+        event: {
+          select: {
+            certificateConfig: { select: { title: true, bodyTemplate: true } },
+          },
+        },
+      },
+    });
+    if (!certificate) return payload;
+
+    const pdf = await renderCertificatePdf({
+      title: certificate.event?.certificateConfig?.title || 'Certificate of Participation',
+      body: certificate.event?.certificateConfig?.bodyTemplate || '',
+      recipientName: certificate.recipientName,
+      eventTitle: certificate.eventTitle,
+      certificateNumber: certificate.certificateNumber,
+      issuedAt: certificate.issuedAt,
+      verificationCode: certificate.verificationCode,
+    });
+
+    const rest = { ...payload };
+    delete rest.certificateId;
+    return {
+      ...rest,
+      pdfBase64: Buffer.from(pdf).toString('base64'),
+      pdfFilename: `certificate-${certificate.certificateNumber}.pdf`,
+    };
+  } catch (err) {
+    logger.warn({ err, certificateId: payload.certificateId }, 'certificate_pdf_attach_failed');
+    return payload;
+  }
+}
+
+async function deliveryPayload(row) {
+  if (row.template === 'ticket') return ticketTokenForPayload(row.payload ?? {});
+  if (row.template === 'certificate') return certificatePayloadWithPdf(row.payload ?? {});
+  return row.payload ?? {};
+}
+
 async function sendWithResend(resend, row) {
-  const payload =
-    row.template === 'ticket' ? ticketTokenForPayload(row.payload ?? {}) : (row.payload ?? {});
+  const payload = await deliveryPayload(row);
   const rendered = await renderEmail(row.template, payload);
   const result = await resend.emails.send({
     from: env.RESEND_FROM_EMAIL,
@@ -137,8 +191,7 @@ async function sendWithResend(resend, row) {
 }
 
 async function sendWithSmtp(row) {
-  const payload =
-    row.template === 'ticket' ? ticketTokenForPayload(row.payload ?? {}) : (row.payload ?? {});
+  const payload = await deliveryPayload(row);
   const rendered = await renderEmail(row.template, payload);
   const attachments = (rendered.attachments ?? []).map((attachment) => ({
     filename: attachment.filename,
@@ -382,7 +435,7 @@ export async function previewTicketEmailForRegistration(registrationId) {
       'registration_not_confirmed',
     );
   }
-  // Preview is read-only and never exposes a check-in-capable token.
+  // The preview renders the same fixed token as the app and the sent email.
   const ticket = await activeTicketForRegistration(prisma, registration, { issueIfMissing: false });
   if (!ticket) {
     throw new ConflictError(
@@ -392,7 +445,7 @@ export async function previewTicketEmailForRegistration(registrationId) {
   }
   const payload = {
     ...ticketEmailPayload(registration, ticket),
-    ticketToken: 'PREVIEW-ONLY-NOT-A-VALID-TICKET',
+    ticketToken: ticketQrTokenForTicket(ticket),
   };
   const rendered = await renderTicketEmail(payload);
   let html = rendered.html;
@@ -411,13 +464,13 @@ export async function previewTicketEmailForRegistration(registrationId) {
   };
 }
 
-/** Queue a certificate-issued email (link-based; no PDF stored in the outbox). */
-export async function queueCertificateEmail(certificate) {
+/**
+ * Queue a certificate-issued email. The outbox stores only a certificate
+ * reference; the branded PDF is rendered and attached at delivery time.
+ */
+export async function queueCertificateEmail(certificate, { immediate = true } = {}) {
   try {
-    const verifyBase = env.CERTIFICATE_VERIFY_BASE_URL || env.PUBLIC_APP_URL;
-    const verifyUrl = verifyBase
-      ? `${verifyBase.replace(/\/$/, '')}/api/v1/certificates/verify/${certificate.verificationCode}`
-      : null;
+    const verifyUrl = certificateVerifyUrl(certificate.verificationCode);
 
     return queueEmail({
       dedupeKey: `certificate:${certificate.id}`,
@@ -426,12 +479,14 @@ export async function queueCertificateEmail(certificate) {
       subject: `Your certificate for ${certificate.eventTitle}`,
       template: 'certificate',
       payload: {
+        certificateId: certificate.id,
         recipientName: certificate.recipientName,
         eventTitle: certificate.eventTitle,
         certificateNumber: certificate.certificateNumber,
         issuedAt: certificate.issuedAt,
         verifyUrl,
       },
+      immediate,
     });
   } catch (err) {
     logger.warn({ err, certificateId: certificate?.id }, 'certificate_email_queue_failed');

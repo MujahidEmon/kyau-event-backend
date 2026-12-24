@@ -9,10 +9,10 @@ import { recordAudit } from '../audit-logs/audit.service.js';
  * Ticket issuance and revocation (STATE-TRANSITIONS §4).
  *
  * Security invariants:
- * - The QR payload is an OPAQUE 256-bit token. It carries no student id, phone,
- *   email, payment info, or any other personal data.
- * - Only the SHA-256 hash of the token is stored. The raw token is returned to
- *   the owner once and never persisted or logged.
+ * - The QR payload is a signed opaque token bound to ticket id + issuedAt. It
+ *   carries no student id, phone, email, payment info, or any other personal
+ *   data, and cannot be altered by the participant.
+ * - The same fixed token is used by the app, web, and ticket email.
  * - Only a CONFIRMED registration may hold an ACTIVE ticket.
  */
 
@@ -22,42 +22,45 @@ function buildQrPayload(rawToken) {
 }
 
 // ---------------------------------------------------------------------------
-// Stable email QR tokens
+// Stable ticket QR tokens
 // ---------------------------------------------------------------------------
 //
-// Dashboard ticket fetches rotate the random `tokenHash` so screenshots stop
-// working. Emails need a QR that stays valid even after the student opens the
-// dashboard, so email QR codes carry a signed token bound to the ticket row
-// (`ticketId` + `issuedAt`) instead of the rotating token hash. Reissue/revoke
-// still invalidates it because the ticket row is revoked or replaced.
+// The QR code is a signed token bound to the ticket row (`ticketId` +
+// `issuedAt`). It is deterministic: the mobile app, web, and the ticket email
+// render the exact same QR payload for an ACTIVE ticket. Reissue/revoke still
+// invalidates it because the ticket row is revoked or replaced. The token
+// contains no student PII.
 
-const EMAIL_QR_VERSION = 't1';
+const QR_TOKEN_VERSION = 't1';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function emailQrSecret() {
+function qrTokenSecret() {
   return env.JWT_ACCESS_SECRET || 'kyau-dev-ticket-qr-secret';
 }
 
-function signEmailQrPayload(payload) {
-  return createHmac('sha256', emailQrSecret()).update(payload).digest('base64url');
+function signQrPayload(payload) {
+  return createHmac('sha256', qrTokenSecret()).update(payload).digest('base64url');
 }
 
-/** Deterministic, signed QR token for a ticket (safe to email/preview). */
-export function emailQrTokenForTicket(ticket) {
+/** Deterministic, signed QR token for a ticket (identical in app and email). */
+export function ticketQrTokenForTicket(ticket) {
   const issuedAtMs = new Date(ticket.issuedAt).getTime();
-  const payload = `${EMAIL_QR_VERSION}.${ticket.id}.${issuedAtMs}`;
-  return `${payload}.${signEmailQrPayload(payload)}`;
+  const payload = `${QR_TOKEN_VERSION}.${ticket.id}.${issuedAtMs}`;
+  return `${payload}.${signQrPayload(payload)}`;
 }
 
-/** Verify an email QR token; returns `{ ticketId, issuedAtMs }` or null. */
-export function parseEmailQrToken(rawToken) {
+/** Backwards-compatible alias for the shared ticket QR token. */
+export const emailQrTokenForTicket = ticketQrTokenForTicket;
+
+/** Verify a ticket QR token; returns `{ ticketId, issuedAtMs }` or null. */
+export function parseTicketQrToken(rawToken) {
   if (typeof rawToken !== 'string') return null;
   const parts = rawToken.split('.');
-  if (parts.length !== 4 || parts[0] !== EMAIL_QR_VERSION) return null;
+  if (parts.length !== 4 || parts[0] !== QR_TOKEN_VERSION) return null;
   const [, ticketId, issuedAtRaw, signature] = parts;
   if (!UUID_PATTERN.test(ticketId) || !/^\d+$/.test(issuedAtRaw) || !signature) return null;
-  const payload = `${EMAIL_QR_VERSION}.${ticketId}.${issuedAtRaw}`;
-  const expected = signEmailQrPayload(payload);
+  const payload = `${QR_TOKEN_VERSION}.${ticketId}.${issuedAtRaw}`;
+  const expected = signQrPayload(payload);
   const a = Buffer.from(signature);
   const b = Buffer.from(expected);
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
@@ -66,16 +69,19 @@ export function parseEmailQrToken(rawToken) {
   return { ticketId, issuedAtMs };
 }
 
-function toOwnerView(ticket, rawToken) {
+/** Backwards-compatible alias for parsing a ticket QR token. */
+export const parseEmailQrToken = parseTicketQrToken;
+
+function toOwnerView(ticket) {
+  const token = ticketQrTokenForTicket(ticket);
   return {
     ticketId: ticket.id,
     eventId: ticket.eventId,
     registrationId: ticket.registrationId,
     status: ticket.status,
     issuedAt: ticket.issuedAt,
-    // The raw token is shown to its owner so the QR can be rendered.
-    token: rawToken,
-    qrPayload: buildQrPayload(rawToken),
+    token,
+    qrPayload: buildQrPayload(token),
   };
 }
 
@@ -93,8 +99,10 @@ function toSafeView(ticket) {
 }
 
 /**
- * Issue a ticket for a CONFIRMED registration. Returns the raw token exactly
- * once. Callable inside an existing transaction via `client`.
+ * Issue a ticket for a CONFIRMED registration. The QR token is derived
+ * deterministically from the ticket row, so the same value is shown in the app
+ * and in the ticket email. Callable inside an existing transaction via
+ * `prisma`.
  */
 export async function issueTicket(prisma, registrationId, { actorId = null, ip = null, reissuedFromId = null } = {}) {
   const registration = await prisma.registration.findUnique({
@@ -121,6 +129,8 @@ export async function issueTicket(prisma, registrationId, { actorId = null, ip =
     throw new ConflictError('Participant has already checked in', 'ticket_already_used');
   }
 
+  // token_hash is a random per-ticket backstop retained for legacy tokens; the
+  // displayed QR code is the deterministic signed token derived from the row.
   const rawToken = generateOpaqueToken(32); // 256-bit
   const tokenHash = hashToken(rawToken);
 
@@ -167,15 +177,12 @@ export async function issueTicket(prisma, registrationId, { actorId = null, ip =
 }
 
 /**
- * Get the owner's active ticket and return a usable raw token.
+ * Get the owner's active ticket with its fixed QR token.
  *
- * Because only the hash is stored, a previously-issued token cannot be
- * reproduced. Retrieval therefore refreshes the ACTIVE ticket's token in place
- * (one row per active ticket, no history churn). Any previously displayed
- * screenshot stops working, which is the intended behaviour for a static QR.
- *
- * A *staff* reissue is different: it revokes the old row and creates a new one,
- * preserving the reissue chain (see reissueTicket).
+ * The token is deterministic for the ACTIVE ticket row, so opening or
+ * refreshing the ticket screen never changes the QR code, and the same QR is
+ * included in the ticket email. Staff reissue revokes the old row and creates a
+ * new ticket (new id + issuedAt → new token); see reissueTicket.
  */
 export async function getMyTicket(userId, registrationId) {
   const prisma = getPrisma();
@@ -191,9 +198,6 @@ export async function getMyTicket(userId, registrationId) {
   if (registration.status !== 'CONFIRMED') {
     throw new ConflictError('A ticket is available only after the registration is confirmed', 'registration_not_confirmed');
   }
-
-  const rawToken = generateOpaqueToken(32);
-  const tokenHash = hashToken(rawToken);
 
   return prisma.$transaction(async (tx) => {
     const attendance = await tx.attendanceRecord.findUnique({
@@ -213,15 +217,11 @@ export async function getMyTicket(userId, registrationId) {
       if (existingActive.usedAt) {
         throw new ConflictError('Ticket has already been used', 'ticket_already_used');
       }
-      const refreshed = await tx.ticket.update({
-        where: { id: existingActive.id },
-        data: { tokenHash },
-      });
-      return toOwnerView(refreshed, rawToken);
+      return toOwnerView(existingActive);
     }
 
     const { ticket } = await issueTicket(tx, registrationId, { actorId: userId });
-    return toOwnerView(ticket, rawToken);
+    return toOwnerView(ticket);
   });
 }
 
@@ -238,12 +238,12 @@ async function rotateTicket(prisma, registration, currentActive, { actorId, ip =
     if (claimed.count === 0) {
       throw new ConflictError('Ticket is no longer active', 'ticket_revoked');
     }
-    const { ticket, rawToken } = await issueTicket(tx, registration.id, {
+    const { ticket } = await issueTicket(tx, registration.id, {
       actorId,
       ip,
       reissuedFromId: currentActive.id,
     });
-    return toOwnerView(ticket, rawToken);
+    return toOwnerView(ticket);
   });
 }
 
@@ -278,8 +278,7 @@ export async function reissueTicket(principal, ticketId, { ip = null } = {}) {
     select: { id: true, status: true, eventId: true },
   });
   const rotated = await rotateTicket(prisma, registration, ticket, { actorId: principal.userId, ip });
-  // The raw token is returned to the requesting staff member so they can hand
-  // it to the participant; it is never logged.
+  // Staff receive the new ticket's fixed QR token; it matches the app and email.
   return rotated;
 }
 

@@ -310,15 +310,18 @@ export async function renderTicketEmail(payload = {}) {
   return { html, attachments };
 }
 
-/** Certificate-issued email. Links are authenticated; no private URL is exposed. */
+/** Certificate-issued email with the branded PDF certificate attached. */
 export async function renderCertificateEmail(payload = {}) {
   const logo = await loadLogoAttachment();
   const watermark = await loadWatermarkAttachment();
+  const hasAttachment = Boolean(payload.pdfBase64);
   const html = layout({
     badge: 'Certificate',
     eyebrow: 'Certificate issued',
     heading: 'Your certificate is ready',
-    intro: `Hello ${payload.recipientName ?? 'participant'}, your certificate has been issued.`,
+    intro: hasAttachment
+      ? `Hello ${payload.recipientName ?? 'participant'}, congratulations on attending ${payload.eventTitle ?? 'the event'}. Your PDF certificate is attached to this email.`
+      : `Hello ${payload.recipientName ?? 'participant'}, your certificate has been issued.`,
     rows: [
       { label: 'Event', value: payload.eventTitle ?? '' },
       { label: 'Certificate No.', value: payload.certificateNumber ?? '', mono: true },
@@ -336,6 +339,15 @@ export async function renderCertificateEmail(payload = {}) {
   const attachments = [];
   if (logo) attachments.push(logo);
   if (watermark) attachments.push(watermark);
+  if (hasAttachment) {
+    attachments.push({
+      filename:
+        payload.pdfFilename ||
+        `certificate-${payload.certificateNumber || 'KYAU'}.pdf`,
+      content: payload.pdfBase64,
+      contentType: 'application/pdf',
+    });
+  }
   return { html, attachments };
 }
 

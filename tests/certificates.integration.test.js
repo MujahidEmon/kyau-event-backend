@@ -14,6 +14,7 @@ const EMAILS = {
   faculty1: 'ac-faculty1@kyau.edu.bd',
   student1: 'ac-student1@kyau.edu.bd',
   student2: 'ac-student2@kyau.edu.bd',
+  student3: 'ac-student3@kyau.edu.bd',
 };
 
 async function cleanup() {
@@ -69,12 +70,14 @@ beforeAll(async () => {
   const faculty1 = await mk(EMAILS.faculty1, 'AC Faculty', d1.id);
   const student1 = await mk(EMAILS.student1, 'AC Student One', d1.id);
   const student2 = await mk(EMAILS.student2, 'AC Student Two', d1.id);
+  const student3 = await mk(EMAILS.student3, 'AC Student Three', d1.id);
   Object.assign(ids, {
     superAdmin: superAdmin.id,
     hod1: hod1.id,
     faculty1: faculty1.id,
     student1: student1.id,
     student2: student2.id,
+    student3: student3.id,
   });
 
   const roleId = async (name) => (await prisma.role.findUnique({ where: { name } })).id;
@@ -118,7 +121,6 @@ beforeAll(async () => {
   await act(faculty1.id, 'submit');
   await act(hod1.id, 'hod-approve', {});
   await act(superAdmin.id, 'approve', {});
-  await act(hod1.id, 'publish');
 
   // Enable certificates before any issuance.
   const hodToken = await helpers.token(hod1.id);
@@ -127,15 +129,30 @@ beforeAll(async () => {
     .set('Authorization', `Bearer ${hodToken}`)
     .send({ enabled: true, title: 'Certificate of Participation', minAttendancePercentage: 0 });
 
-  // Two confirmed (free, no approval) registrations.
-  for (const studentId of [student1.id, student2.id]) {
+  // Three confirmed (free, no approval) registrations; only two check in.
+  for (const [key, studentId] of [
+    ['reg1', student1.id],
+    ['reg2', student2.id],
+    ['reg3', student3.id],
+  ]) {
     const token = await helpers.token(studentId);
     const res = await request(app)
       .post(`/api/v1/events/${ids.eventId}/registrations`)
       .set('Authorization', `Bearer ${token}`)
       .send({});
-    if (studentId === student1.id) ids.reg1 = res.body.data.id;
-    if (studentId === student2.id) ids.reg2 = res.body.data.id;
+    ids[key] = res.body.data.id;
+  }
+
+  for (const registrationId of [ids.reg1, ids.reg2]) {
+    await prisma.attendanceRecord.create({
+      data: {
+        registrationId,
+        eventId: ids.eventId,
+        method: 'MANUAL',
+        checkedInById: faculty1.id,
+        checkedInAt: new Date(),
+      },
+    });
   }
 });
 
@@ -160,6 +177,16 @@ suite('Certificates (real DB)', () => {
     expect(res.status).toBe(200);
     expect(res.body.data).toHaveLength(2);
     expect(res.body.data.every((r) => r.alreadyIssued === false)).toBe(true);
+    expect(res.body.data.map((r) => r.registrationId)).not.toContain(ids.reg3);
+  });
+
+  it('rejects certificate issuance to a participant without recorded attendance', async () => {
+    const token = await tokenOf(ids.hod1);
+    const res = await request(app)
+      .post(`/api/v1/registrations/${ids.reg3}/certificate`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe('not_eligible');
   });
 
   it('issues one certificate, then bulk-issues the remainder idempotently', async () => {

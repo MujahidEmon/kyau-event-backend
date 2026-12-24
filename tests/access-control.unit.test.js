@@ -206,6 +206,25 @@ describe('resolvePrincipal - SELF scope', () => {
     expect(can(p, 'registration:approve', { eventId: 'e1' })).toBe(false);
     expect(can(p, 'user:read_dept', { departmentId: 'd1' })).toBe(false);
   });
+
+  it('faculty can participate in eligible events and still manage their department', async () => {
+    findUnique.mockResolvedValue(
+      userRow({ userRoles: [{ role: { name: 'FACULTY' }, departmentId: 'd1' }] }),
+    );
+    const p = await resolvePrincipal('u1');
+    expect(can(p, 'registration:create_self')).toBe(true);
+    expect(can(p, 'payment:submit_self')).toBe(true);
+    expect(can(p, 'event:read_public')).toBe(true);
+    expect(can(p, 'event:create', { departmentId: 'd1' })).toBe(true);
+    expect(can(p, 'registration:approve', { departmentId: 'd1' })).toBe(true);
+  });
+
+  it('student gets public event sub-resource read without staff grants', async () => {
+    findUnique.mockResolvedValue(userRow({ userRoles: [{ role: { name: 'STUDENT' }, departmentId: null }] }));
+    const p = await resolvePrincipal('u1');
+    expect(can(p, 'event:read_public')).toBe(true);
+    expect(can(p, 'event:update', { eventId: 'e1' })).toBe(false);
+  });
 });
 
 describe('deny-by-default', () => {

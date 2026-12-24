@@ -204,7 +204,7 @@ suite('Tours integration (real DB)', () => {
     const res = await request(app)
       .post(`/api/v1/events/${ids.tourEvent}/registrations`)
       .set(auth(token))
-      .send({});
+      .send({ consentAccepted: true });
     expect(res.status).toBe(201);
     // Free + auto-approve → confirmed with a ticket, via the shared modules.
     expect(res.body.data.status).toBe('CONFIRMED');
@@ -223,10 +223,11 @@ suite('Tours integration (real DB)', () => {
     expect(res.status).toBe(403);
   });
 
-  it('a plain student with no event role cannot read tour details (403/404)', async () => {
+  it('a participant can read a published public tour plan before registering', async () => {
     const token = await helpers.token(ids.outsider);
     const res = await request(app).get(`/api/v1/events/${ids.tourEvent}/tour`).set(auth(token));
-    expect([403, 404]).toContain(res.status);
+    expect(res.status).toBe(200);
+    expect(res.body.data.destination).toBeTruthy();
   });
 
   it('upsert is idempotent (second PUT updates, does not duplicate)', async () => {

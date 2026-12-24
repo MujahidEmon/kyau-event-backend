@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { getPrisma } from '../../config/prisma.js';
 import { getCloudinary, isCloudinaryConfigured } from '../../config/cloudinary.js';
 import {
@@ -132,13 +131,17 @@ function serializeConfig(config, methods) {
 
 export async function getPaymentConfig(principal, eventId) {
   const prisma = getPrisma();
-  const event = await prisma.event.findUnique({ where: { id: eventId }, select: { id: true, departmentId: true } });
+  const event = await prisma.event.findUnique({
+    where: { id: eventId },
+    select: { id: true, departmentId: true, status: true, visibility: true, audience: true },
+  });
   if (!event) throw new NotFoundError('Event not found');
 
   let allowed = canReadConfig(principal, event);
   if (!allowed && hasGlobalGrant(principal, ['payment:submit_self'])) {
     // Participants may read the fee/method instructions for an event they are
-    // actively registered in (self-scoped; no participant data is exposed).
+    // actively registered in, or for a published public event they can register
+    // for (self-scoped; no participant data is exposed).
     const registration = await prisma.registration.findFirst({
       where: {
         eventId,
@@ -148,6 +151,12 @@ export async function getPaymentConfig(principal, eventId) {
       select: { id: true },
     });
     allowed = Boolean(registration);
+    if (!allowed && event.status === 'PUBLISHED' && event.visibility === 'PUBLIC') {
+      const audienceAllows =
+        event.audience !== 'DEPARTMENT' ||
+        (principal.departmentId && principal.departmentId === event.departmentId);
+      allowed = Boolean(audienceAllows);
+    }
   }
   if (!allowed) throw new NotFoundError('Event not found');
 
@@ -429,12 +438,9 @@ export async function submitPayment(userId, registrationId, input, { ip } = {}) 
   // (`payment_reference_unique` on (method, reference_normalized)) is the
   // authoritative guard against two concurrent submissions of the same
   // reference. D-A was resolved to a global scope: a real transaction reference
-  // identifies exactly one transaction. Manual payment-info submissions have no
-  // structured reference, so they receive a unique internal placeholder.
-  const normalized = input.reference
-    ? normalizeReference(input.reference)
-    : `MANUAL${randomUUID().replace(/-/g, '').slice(0, 12).toUpperCase()}`;
-  if (input.reference && !isValidReference(normalized)) {
+  // identifies exactly one transaction, so every submission must carry one.
+  const normalized = normalizeReference(input.reference);
+  if (!isValidReference(normalized)) {
     throw new UnprocessableError('Transaction reference format is invalid', 'invalid_reference');
   }
   const dup = await assertReferenceNotDuplicate(prisma, registration.eventId, method, normalized);
@@ -499,7 +505,7 @@ export async function submitPayment(userId, registrationId, input, { ip } = {}) 
           amount: input.amount,
           senderAccount: input.senderAccount ?? null,
           receiverAccount: account?.receiverAccount ?? input.receiverAccount ?? null,
-          referenceRaw: input.reference?.trim() || 'Submitted with payment information',
+          referenceRaw: input.reference.trim(),
           referenceNormalized: normalized,
           paidAt: input.paidAt ?? null,
           proofMediaId,
@@ -604,7 +610,14 @@ export async function listEventSubmissions(principal, eventId, query) {
         id: true, registrationId: true, method: true, amount: true, status: true, submittedAt: true,
         referenceRaw: true, referenceNormalized: true, note: true, senderAccount: true, paidAt: true,
         proof: { select: { id: true, format: true } },
-        registration: { select: { user: { select: { id: true, fullName: true, email: true, studentId: true } } } },
+        registration: {
+          select: {
+            id: true,
+            status: true,
+            paymentStatus: true,
+            user: { select: { id: true, fullName: true, email: true, studentId: true } },
+          },
+        },
       },
     }),
   ]);

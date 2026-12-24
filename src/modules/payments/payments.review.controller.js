@@ -4,6 +4,7 @@ import * as review from './payments.review.service.js';
 export async function verify(req, res) {
   const data = await review.verifyPayment(req.principal, req.validated.params.id, {
     note: req.validated.body?.note ?? null,
+    approvePending: Boolean(req.validated.body?.approvePending),
     ip: req.ip,
   });
   return success(res, { message: 'Payment verified', data });

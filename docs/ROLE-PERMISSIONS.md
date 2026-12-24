@@ -14,10 +14,10 @@
 
 | Role | Purpose |
 |---|---|
-| **Super Admin** (`SUPER_ADMIN`) | Full system-level administration; departments, users, global settings, roles, permissions; institution-wide events/reports; final event approval and venue approval. |
-| **Admin** (`ADMIN`, global) | Central administration only: creates **university-wide** central events, assigns their event staff, and manages those central events through an automatic event-scoped organizer assignment. Has **no department-event access** and **no registration capability** (registration belongs to the event's assigned staff/HOD and participants). Final approval, venue catalogue/approval, and user/department administration stay with the Super Admin. |
+| **Super Admin** (`SUPER_ADMIN`) | Full system-level administration; departments, users, global settings, roles, permissions; institution-wide events/reports; final event approval and venue approval. **On events created by someone else: read, approve and reject only** (2026-12-24, overrides the Super Admin entries for event actions in §5). |
+| **Admin** (`ADMIN`, global) | Central administration only: creates **university-wide** central events, assigns their event staff, and manages those central events through an automatic event-scoped organizer assignment. Has **no department-event access** and **no account-level registration capability**; an explicit event-scoped assignment can still carry the corresponding grants for that one event. Final approval, venue catalogue/approval, and user/department administration stay with the Super Admin. |
 | **Department Admin / HOD** (`DEPT_ADMIN`) | Manage users/events/reports within an assigned department. **Head of Department is a department-scoped `DEPT_ADMIN`**, not a separate role. Holds the first approval stage (`event:hod_approve` / `event:hod_reject`). |
-| **Faculty** (`FACULTY`) | Create/manage all events in their department (including `department:read` and `event:assign_staff`); manage assigned event registrations, payment configuration, schedules, speakers, committees, attendance. Sensitive edits to approved/published events re-open HOD approval. `ORGANIZER` is retained as a **legacy alias** with the same event-authoring grants. |
+| **Faculty** (`FACULTY`) | Create/manage all events in their department (including `department:read` and `event:assign_staff`); manage assigned event registrations, payment configuration, schedules, speakers, committees, attendance. Sensitive edits to approved/published events re-open HOD approval. Faculty also hold self-service participant keys and may register for an event when that event enables faculty registration. `ORGANIZER` is retained as a **legacy alias** with the same event-authoring grants. |
 | **Faculty Staff** (`FACULTY_STAFF`) | Participate and take assigned event duties; **cannot create events by default**. Operational rights come only from `event_assignments`. |
 | **Student** (`STUDENT`) | Browse eligible events; register; submit payment evidence; view ticket, attendance, certificates. |
 | **Committee Member** (`COMMITTEE_MEMBER`) | Access only assigned event/committee functions. |
@@ -56,7 +56,7 @@ Permissions are `resource:action` keys (`permissions.key` in [ERD.md](ERD.md) §
 | `event` | `create`, `update_draft`, `update`, `submit`, `hod_approve`, `hod_reject`, `approve`, `reject`, `publish`, `cancel`, `complete`, `archive`, `read_public`, `read_assigned`, `read_dept`, `read_any`, `assign_staff` |
 | `food` | `read`, `manage` |
 | `volunteer` | `manage` |
-| `registration` | `create_self`, `read_self`, `cancel_self`, `read_assigned`, `read_dept`, `read_participant_data`, `approve`, `reject`, `waitlist`, `export` |
+| `registration` | `create_self`, `read_self`, `read_assigned`, `read_dept`, `read_participant_data`, `approve`, `reject`, `export` |
 | `payment` | `submit_self`, `read_self`, `read_assigned`, `configure`, `verify`, `request_resubmission`, `add_note`, `record_refund`, `read_proof` |
 | `attendance` | `checkin`, `manual_checkin`, `correct`, `read_assigned` |
 | `committee` | `read_assigned`, `manage`, `manage_tasks`, `update_own_task` |
@@ -142,11 +142,11 @@ Legend inside tables: **✅** allowed · **—** denied · **?** `[OPEN]`, denie
 |---|---|---|---|---|---|---|
 | E-01 | Create draft event | Super Admin; Dept Admin (own dept); Organizer (own dept) | Global / Department | — | Yes | Department from caller's scope, never client-supplied. Category ∈ six. Valid date windows. Organizer create-rights within department `[OPEN — see D-20]`. |
 | E-02 | Edit own draft | Super Admin; Dept Admin (own dept); Organizer (creator **or** assigned) | Department / Event | Req | Yes | Only while `DRAFT`/`REJECTED`. Service re-checks `event.department_id` or assignment. |
-| E-03 | Submit for approval | Super Admin; Dept Admin/HOD (own dept); Faculty/Organizer (creator/assigned) | Department / Event | Req | Yes | Target by creator authority: Super Admin → `APPROVED`; HOD → `PENDING_SUPER_ADMIN_APPROVAL`; Faculty → `PENDING_HOD_APPROVAL`. Writes status history. |
-| E-04 | HOD first-stage approve | Dept Admin/HOD (own dept) | Department | — | Yes | `event:hod_approve`; actor ≠ creator; `PENDING_HOD_APPROVAL → PENDING_SUPER_ADMIN_APPROVAL`. |
-| E-04b | Final approve | Super Admin | Global | — | Yes | `event:approve`; actor ≠ creator; `PENDING_SUPER_ADMIN_APPROVAL → APPROVED`. |
+| E-03 | Submit for approval | Super Admin; Dept Admin/HOD (own dept); Faculty/Organizer (creator/assigned) | Department / Event | Req | Yes | Target by creator authority: Super Admin → `PUBLISHED`; HOD → `PENDING_SUPER_ADMIN_APPROVAL`; Faculty → `PENDING_HOD_APPROVAL`. Writes status history. |
+| E-04 | HOD first-stage approve | Dept Admin/HOD (own dept) | Department | — | Yes | `event:hod_approve`; actor ≠ creator; `PENDING_HOD_APPROVAL → PENDING_SUPER_ADMIN_APPROVAL`. Super Admin wildcard does not bypass the department HOD stage. |
+| E-04b | Final approve | Super Admin | Global | — | Yes | `event:approve`; actor ≠ creator; `PENDING_SUPER_ADMIN_APPROVAL → PUBLISHED` (final approval publishes directly). |
 | E-05 | HOD / final reject | Dept Admin/HOD (own dept) for the HOD stage; Super Admin for the final stage | Department / Global | — | Yes | `event:hod_reject` / `event:reject`; actor ≠ creator; reason required; sets `REJECTED`. |
-| E-06 | Publish event | Super Admin; Dept Admin (own dept); Organizer `?` | Global / Department / Event | Req if Organizer | Yes | Must be `APPROVED`; published details validated; Organizer publish-right `[OPEN D-22]`. |
+| E-06 | Publish event | Super Admin; Dept Admin (own dept); legacy `APPROVED` rows only | Global / Department | — | Yes | Explicit publish is retained for legacy `APPROVED` events; current final approval publishes directly. |
 | E-07 | Update published event | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req if Organizer | Yes | Restrict fields that would invalidate existing registrations (dates/capacity) `[OPEN D-23]`. |
 | E-08 | Close / reopen registration | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req if Organizer | Yes | — |
 | E-09 | Cancel event | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req if Organizer | Yes | Reason required; notifies participants; invalidates tickets. |
@@ -164,12 +164,12 @@ Legend inside tables: **✅** allowed · **—** denied · **?** `[OPEN]`, denie
 |---|---|---|---|---|---|---|
 | R-01 | Register (self) | Student; Guest (public events only `[OPEN D-11]`) | Self | Req (self) | Auto | User from token, never body. Event `PUBLISHED`, window open, eligibility, capacity, no duplicate. |
 | R-02 | Read own registrations | Student; Guest; any role for own records | Self | Req (self) | — | Only own rows. |
-| R-03 | Cancel own registration | Student; Guest | Self | Req (self) | Auto | Allowed only within event cancellation rules `[OPEN]`. Adjusts capacity atomically. |
+| R-03 | Cancel own registration | — | — | — | — | Not in this version. |
 | R-04 | Read event registrations | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req if Organizer | — | Dept Admin cannot read another department's event. |
 | R-05 | Read participant personal data | Super Admin; Dept Admin (own dept); Organizer (assigned); Committee (assigned, if granted) `?` | Department / Event | Req | — | Minimal fields; no payment proof; committee access `[OPEN D-25]`. |
 | R-06 | Approve registration | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req if Organizer | Yes | Only when event `requires_approval`; valid transition. |
 | R-07 | Reject registration | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req if Organizer | Yes | Reason required; frees capacity atomically. |
-| R-08 | Waitlist / promote from waitlist | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req if Organizer | Yes | Only if waiting list enabled `[OPEN D-B]`; capacity semantics per D-B. |
+| R-08 | Waitlist | — | — | — | — | Not in this version. |
 | R-09 | Export participant list | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req if Organizer | Yes | Approved fields only; CSV formula-injection safe; same authz as R-04. |
 | R-10 | Upload required documents (self) | Student; Guest | Self | Req (self) | Auto | Private media; type/size validated. |
 | R-11 | Read participant documents | Super Admin; Dept Admin (own dept); Organizer (assigned) | Department / Event | Req | Yes (access) | Private files; signed short-lived URLs. |
@@ -278,7 +278,7 @@ Every `Audit = Yes` row writes `audit_logs` (actor, action, target, timestamp, s
 
 - User create/update/deactivate; role assignment; department changes (U-07–U-13).
 - Event create/submit/approve/reject/publish/cancel/complete/archive; staff assignment (E-01–E-16).
-- Registration approve/reject/waitlist; capacity-affecting changes (R-06–R-09).
+- Registration approve/reject; capacity-affecting changes (R-06–R-09).
 - Payment config changes; **every** payment verification decision; refund records (P-01, P-05, PV-01–PV-04).
 - Proof/document staff access (F-01, F-02).
 - Attendance check-in (esp. manual) and corrections (A-02–A-04).

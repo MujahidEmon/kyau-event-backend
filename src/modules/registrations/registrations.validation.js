@@ -20,19 +20,14 @@ export const createRegistrationSchema = z
   .object({
     answers: z.array(answerSchema).max(50).default([]),
     documentMediaIds: z.array(z.string().uuid()).max(10).default([]),
+    // Required (true) when the event is a tour that asks for consent.
+    consentAccepted: z.boolean().optional(),
   })
   .strict();
 
 export const rejectRegistrationSchema = z.object({
   reason: z.string().trim().min(3).max(500),
 });
-
-export const cancelRegistrationSchema = z
-  .object({
-    reason: z.string().trim().max(500).optional(),
-  })
-  .strict()
-  .default({});
 
 export const eventIdParamsSchema = z.object({ eventId: z.string().uuid() });
 export const registrationIdParamsSchema = z.object({ id: z.string().uuid() });

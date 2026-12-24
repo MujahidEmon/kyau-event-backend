@@ -162,18 +162,17 @@ suite('Registrations integration (real DB)', () => {
     expect(second.body.code).toBe('duplicate_registration');
   });
 
-  it('allows re-registration after cancellation (partial unique index)', async () => {
-    const event = await makeEvent();
+  it('allows re-registration after a rejection (partial unique index)', async () => {
+    const event = await makeEvent({ requiresApproval: true });
     const first = await registerAs(ids.s3, event.id);
     expect(first.status).toBe(201);
 
-    const token = await helpers.token(ids.s3);
-    const cancel = await request(app)
-      .post(`/api/v1/registrations/${first.body.data.id}/cancel`)
+    const token = await helpers.token(ids.deptAdmin);
+    const reject = await request(app)
+      .post(`/api/v1/registrations/${first.body.data.id}/reject`)
       .set('Authorization', `Bearer ${token}`)
-      .send({});
-    expect(cancel.status).toBe(200);
-    expect(cancel.body.data.status).toBe('CANCELLED');
+      .send({ reason: 'Wrong details' });
+    expect(reject.status).toBe(200);
 
     const second = await registerAs(ids.s3, event.id);
     expect(second.status).toBe(201);
@@ -419,18 +418,6 @@ suite('Registrations integration (real DB)', () => {
     expect(history.body.data.map((h) => h.toStatus)).toEqual(['PENDING', 'REJECTED']);
   });
 
-  it('staff can move a pending registration to the waiting list', async () => {
-    const event = await makeEvent();
-    const reg = await registerAs(ids.s1, event.id);
-
-    const staffToken = await helpers.token(ids.deptAdmin);
-    const res = await request(app)
-      .post(`/api/v1/registrations/${reg.body.data.id}/waitlist`)
-      .set('Authorization', `Bearer ${staffToken}`);
-    expect(res.status).toBe(200);
-    expect(res.body.data.status).toBe('WAITLISTED');
-  });
-
   it('listing event registrations is scoped (staff allowed, student denied)', async () => {
     const event = await makeEvent();
     await registerAs(ids.s1, event.id);
@@ -480,24 +467,6 @@ suite('Registrations integration (real DB)', () => {
     });
     expect(conflict.status).toBe(409);
     expect(conflict.body.code).toBe('idempotency_key_conflict');
-  });
-
-  it('a waitlisted participant can cancel without changing capacity', async () => {
-    const event = await makeEvent({ capacity: 1, allowWaitlist: true, requiresApproval: false });
-    await registerAs(ids.s1, event.id);
-    const waiting = await registerAs(ids.s2, event.id);
-    expect(waiting.body.data.status).toBe('WAITLISTED');
-
-    const token = await helpers.token(ids.s2);
-    const cancel = await request(app)
-      .post(`/api/v1/registrations/${waiting.body.data.id}/cancel`)
-      .set('Authorization', `Bearer ${token}`)
-      .send({});
-    expect(cancel.status).toBe(200);
-    expect(cancel.body.data.status).toBe('CANCELLED');
-
-    const row = await prisma.event.findUnique({ where: { id: event.id } });
-    expect(row.registeredCount).toBe(1);
   });
 
   it('enforces required checkbox and file-answer semantics', async () => {

@@ -18,14 +18,17 @@ export const CAPACITY_HOLDING_STATUSES = Object.freeze(['PENDING', 'APPROVED', '
 /** Statuses that release capacity when left. */
 export const RELEASES_CAPACITY = Object.freeze(['PENDING', 'APPROVED', 'CONFIRMED', 'WAITLISTED']);
 
-/** action → { from: string[], to: string } */
+/**
+ * This version has no waiting list and no participant cancellation. WAITLISTED
+ * and WITHDRAWN remain only so older rows stay readable; CANCELLED is set when
+ * staff cancel a whole event.
+ *
+ * action → { from: string[], to: string }
+ */
 export const REGISTRATION_TRANSITIONS = Object.freeze({
   approve: { from: ['PENDING', 'WAITLISTED'], to: 'APPROVED' },
-  reject: { from: ['PENDING', 'WAITLISTED'], to: 'REJECTED' },
-  waitlist: { from: ['PENDING'], to: 'WAITLISTED' },
+  reject: { from: ['PENDING', 'APPROVED', 'WAITLISTED'], to: 'REJECTED' },
   confirm: { from: ['APPROVED'], to: 'CONFIRMED' },
-  cancel: { from: ['PENDING', 'APPROVED', 'CONFIRMED', 'WAITLISTED'], to: 'CANCELLED' },
-  withdraw: { from: ['APPROVED', 'CONFIRMED'], to: 'WITHDRAWN' },
 });
 
 export function canRegistrationTransition(action, fromStatus) {

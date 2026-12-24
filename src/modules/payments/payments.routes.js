@@ -12,6 +12,7 @@ import {
   submissionIdParamsSchema,
   configAccountParamsSchema,
 } from './payments.validation.js';
+import { bulkVerifyPaymentsSchema } from './payments.review.validation.js';
 import * as controller from './payments.controller.js';
 
 // Event-scoped payment configuration (mounted under /events).
@@ -44,6 +45,15 @@ eventPaymentsRouter.get(
   validate({ params: eventIdParamsSchema, query: listSubmissionsQuerySchema }),
   policy('payment:read_assigned', { scope: 'any' }),
   controller.listForEvent,
+);
+
+// PY-11b — verify many submissions for an event (verifier). Each item is an
+// independent decision; the response reports per-item results.
+eventPaymentsRouter.post(
+  '/:eventId/payment-submissions/bulk-verify',
+  validate({ params: eventIdParamsSchema, body: bulkVerifyPaymentsSchema }),
+  policy('payment:verify', { scope: 'any' }),
+  controller.bulkVerify,
 );
 
 // Payment-account deletion is keyed by config+account; mounted at the top level.

@@ -34,6 +34,7 @@ function publicUser(user, roles = []) {
     studentId: user.studentId,
     employeeId: user.employeeId,
     phone: user.phone,
+    avatarMediaId: user.avatarMediaId ?? null,
     status: user.status,
     department: user.department ? { id: user.department.id, name: user.department.name, code: user.department.code } : null,
     roles,
@@ -103,12 +104,16 @@ async function issueRefreshToken(prisma, userId, familyId = newId()) {
   return { token, id: record.id, familyId, expiresAt: record.expiresAt };
 }
 
+/** How long after rotation the previous refresh token may still be retried. */
+const REFRESH_GRACE_MS = 60_000;
+
 /**
  * Rotate a refresh token.
  *
  * - Unknown token → 401.
  * - Expired/revoked/reused token → revoke the whole family and 401
  *   (reuse detection: a rotated token presented again means theft).
+ * - Exception: a token rotated within REFRESH_GRACE_MS is treated as a retry.
  * - Otherwise revoke the old row, link it to the replacement, issue a new pair.
  */
 export async function refresh(presentedToken) {
@@ -145,7 +150,22 @@ export async function refresh(presentedToken) {
     const isReused = row.revoked_at !== null || row.replaced_by_id !== null;
     const isExpired = new Date(row.expires_at).getTime() <= Date.now();
 
-    if (isReused || isExpired) {
+    // A dropped connection loses the new token, and two tabs can refresh at once.
+    // Both present a token that was rotated moments ago, so issue another token
+    // instead of ending the session. Logout and password changes revoke the whole
+    // family, which leaves no live token and is therefore never forgiven here.
+    const rotatedJustNow =
+      row.replaced_by_id !== null &&
+      row.revoked_at !== null &&
+      Date.now() - new Date(row.revoked_at).getTime() <= REFRESH_GRACE_MS;
+    const isRetry =
+      rotatedJustNow &&
+      !isExpired &&
+      (await tx.refreshToken.count({
+        where: { familyId: stored.familyId, revokedAt: null, expiresAt: { gt: new Date() } },
+      })) > 0;
+
+    if ((isReused && !isRetry) || isExpired) {
       // Revoke the whole family INSIDE the transaction, then commit it and throw
       // afterwards. Throwing here would roll the revocation back.
       await tx.refreshToken.updateMany({
@@ -165,10 +185,12 @@ export async function refresh(presentedToken) {
       },
     });
 
-    await tx.refreshToken.update({
-      where: { id: stored.id },
-      data: { revokedAt: new Date(), replacedById: created.id },
-    });
+    if (!isRetry) {
+      await tx.refreshToken.update({
+        where: { id: stored.id },
+        data: { revokedAt: new Date(), replacedById: created.id },
+      });
+    }
 
     return created;
   });
@@ -388,10 +410,13 @@ export async function getProfile(userId) {
   const roles = await loadRoles(prisma, userId);
   const { resolvePrincipal, flattenPermissions, scopedPermissions } = await import('../access-control/access-control.service.js');
   const principal = await resolvePrincipal(userId);
+  const ownEvents = principal.isSuperAdmin
+    ? await prisma.event.findMany({ where: { createdById: userId }, select: { id: true } })
+    : [];
   return {
     ...publicUser(user, roles),
     permissions: flattenPermissions(principal),
-    scopes: scopedPermissions(principal),
+    scopes: scopedPermissions(principal, { ownEventIds: ownEvents.map((event) => event.id) }),
   };
 }
 

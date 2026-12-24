@@ -4,6 +4,7 @@ import { policy } from '../../middlewares/access-policy.js';
 import { validate } from '../../middlewares/validate.js';
 import { eventIdParamsSchema, participantQuerySchema, departmentIdParamsSchema } from './reports.validation.js';
 import * as controller from './reports.controller.js';
+import { PDF_REPORTS } from './reports.pdf.service.js';
 
 // Mounted under /events/:eventId/reports
 export const eventReportsRouter = Router();
@@ -45,6 +46,17 @@ eventReportsRouter.get(
   readGuard,
   controller.committeeTaskSummary,
 );
+
+// PDF downloads: summary.pdf, attendance.pdf, participants.pdf, payments.pdf.
+// The service checks the caller's grant on this exact event.
+for (const [kind, { permissions }] of Object.entries(PDF_REPORTS)) {
+  eventReportsRouter.get(
+    `/:eventId/reports/${kind}.pdf`,
+    validate({ params: eventIdParamsSchema }),
+    policy(permissions, { mode: 'any', scope: 'any' }),
+    controller.reportPdf(kind),
+  );
+}
 
 // NOTE: the literal `.csv` path must be registered BEFORE the bare
 // `participants` route so it is not treated as a suffix of the same path.

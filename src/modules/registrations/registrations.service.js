@@ -1,7 +1,6 @@
 import { getPrisma } from '../../config/prisma.js';
 import {
   ConflictError,
-  FeatureUnavailableError,
   ForbiddenError,
   NotFoundError,
   UnprocessableError,
@@ -12,7 +11,7 @@ import { getOwnedMediaForPurpose } from '../media/media.service.js';
 import { issueTicket } from '../attendance/tickets.service.js';
 import { can, resolveUserKind } from '../access-control/access-control.service.js';
 import { queueTicketEmailForRegistration } from '../email/email.service.js';
-import { notifyRegistrationStatus, notifyEventUpdate } from '../notifications/notifications.service.js';
+import { notifyRegistrationStatus } from '../notifications/notifications.service.js';
 import {
   canRegistrationTransition,
   initialStatusFor,
@@ -84,6 +83,46 @@ function assertEventPermission(principal, event, permission) {
   if (!can(principal, permission, { eventId: event.id, departmentId: event.departmentId })) {
     throw new NotFoundError('Event not found');
   }
+}
+
+const REGISTRATION_SUMMARY_KEYS = [
+  'registration:read_dept',
+  'registration:read_assigned',
+  'registration:read_participant_data',
+  'registration:approve',
+  'registration:reject',
+  'registration:export',
+  'payment:read_assigned',
+  'payment:verify',
+  'payment:read_proof',
+];
+
+function canReadRegistrationSummary(principal, event) {
+  if (!principal) return false;
+  if (principal.isSuperAdmin) return true;
+  return can(principal, REGISTRATION_SUMMARY_KEYS, {
+    mode: 'any',
+    eventId: event.id,
+    departmentId: event.departmentId,
+  });
+}
+
+function canReadParticipantData(principal, event) {
+  if (!principal) return false;
+  if (principal.isSuperAdmin) return true;
+  return can(principal, 'registration:read_participant_data', {
+    eventId: event.id,
+    departmentId: event.departmentId,
+  });
+}
+
+/** Strip participant answers and document metadata from a registration DTO. */
+function withoutParticipantData(registration) {
+  if (!registration) return registration;
+  const { answers, documents, ...rest } = registration;
+  void answers;
+  void documents;
+  return rest;
 }
 
 /** Owner, event staff, or an assigned payment verifier may send/preview a ticket email. */
@@ -349,7 +388,7 @@ async function writeHistory(tx, registrationId, fromStatus, toStatus, actorId, r
  * overbook. A partial unique index (see migration SQL) is the second guard
  * against duplicate active registrations.
  */
-export async function register(userId, eventId, input) {
+export async function register(userId, eventId, input, principal = null) {
   const prisma = getPrisma();
 
   const event = await prisma.event.findUnique({
@@ -357,12 +396,24 @@ export async function register(userId, eventId, input) {
     select: {
       id: true, status: true, visibility: true, audience: true, departmentId: true,
       createdById: true,
-      requiresApproval: true, allowWaitlist: true, capacity: true, registeredCount: true,
+      requiresApproval: true, capacity: true, registeredCount: true,
+      tourDetails: { select: { consentRequired: true } },
       registrationOpenAt: true, registrationCloseAt: true, startAt: true,
       facultyRegistrationEnabled: true,
     },
   });
   if (!event) throw new NotFoundError('Event not found');
+
+  // A private event is hidden from everyone except its own staff, so knowing its
+  // id must not be enough to register (or to learn that it exists).
+  if (
+    event.visibility === 'PRIVATE' &&
+    !principal?.isSuperAdmin &&
+    !principal?.eventPermissions?.has(eventId) &&
+    !principal?.departmentPermissions?.has(event.departmentId)
+  ) {
+    throw new NotFoundError('Event not found');
+  }
 
   // Only published events accept registrations.
   if (event.status !== 'PUBLISHED') {
@@ -428,6 +479,21 @@ export async function register(userId, eventId, input) {
       'department_restricted',
     );
   }
+  if (
+    event.audience === 'DEPARTMENT_AND_GUESTS' &&
+    user.departmentId !== event.departmentId &&
+    !kind.isGuest
+  ) {
+    throw new ForbiddenError(
+      'This event is restricted to its department and invited guests',
+      'department_restricted',
+    );
+  }
+
+  const consentRequired = Boolean(event.tourDetails?.consentRequired);
+  if (consentRequired && input.consentAccepted !== true) {
+    throw new UnprocessableError('You must accept the tour consent to register', 'consent_required');
+  }
 
   const fields = await prisma.registrationFormField.findMany({ where: { eventId } });
   const documentMediaIds = input.documentMediaIds ?? [];
@@ -451,7 +517,6 @@ export async function register(userId, eventId, input) {
         registeredCount: true,
         capacity: true,
         requiresApproval: true,
-        allowWaitlist: true,
         status: true,
         registrationOpenAt: true,
         registrationCloseAt: true,
@@ -469,17 +534,10 @@ export async function register(userId, eventId, input) {
       throw new UnprocessableError('Registration window is closed', 'registration_closed');
     }
 
-    let status = initialStatusFor(current);
-    let holdsCapacity = CAPACITY_HOLDING_STATUSES.includes(status);
-
-    if (holdsCapacity && current.registeredCount >= current.capacity) {
-      if (current.allowWaitlist) {
-        // D-B resolved: a WAITLISTED entry does NOT consume a capacity slot.
-        status = 'WAITLISTED';
-        holdsCapacity = false;
-      } else {
-        throw new ConflictError('Event is at capacity', 'capacity_exceeded');
-      }
+    // There is no waiting list in this version: a full event is closed.
+    const status = initialStatusFor(current);
+    if (current.registeredCount >= current.capacity) {
+      throw new ConflictError('Event is at capacity', 'capacity_exceeded');
     }
 
     let registration;
@@ -512,11 +570,9 @@ export async function register(userId, eventId, input) {
       throw err;
     }
 
-    if (holdsCapacity) {
-      await tx.event.update({ where: { id: eventId }, data: { registeredCount: { increment: 1 } } });
-    }
+    await tx.event.update({ where: { id: eventId }, data: { registeredCount: { increment: 1 } } });
 
-    await writeHistory(tx, registration.id, null, status, userId);
+    await writeHistory(tx, registration.id, null, status, userId, consentRequired ? 'Tour consent accepted' : null);
 
     // Confirmation cascade: free event (WAIVED) + auto-approved → CONFIRMED.
     if (isConfirmationSatisfied(registration)) {
@@ -531,7 +587,7 @@ export async function register(userId, eventId, input) {
     }
 
     await recordAudit(
-      { actorId: userId, action: 'registration.create', targetType: 'registration', targetId: registration.id, after: { eventId, status: registration.status } },
+      { actorId: userId, action: 'registration.create', targetType: 'registration', targetId: registration.id, after: { eventId, status: registration.status, ...(consentRequired ? { consentAccepted: true } : {}) } },
       tx,
     );
 
@@ -601,16 +657,24 @@ export async function getRegistration(id, principal) {
           endAt: true,
           status: true,
           timezone: true,
+          certificateConfig: { select: { enabled: true, title: true } },
         },
       },
     },
   });
   if (!reg) throw new NotFoundError('Registration not found');
 
-  // Owner may always read their own; staff need event scope.
+  // Owner may always read their own; staff need an explicit registration or
+  // payment-verification scope. A bare event-read assignment (scanner, volunteer,
+  // committee member) is not enough to inspect registrations.
   if (reg.userId === principal.userId || principal.isSuperAdmin) return reg;
-  assertEventVisible(principal, { id: reg.eventId, departmentId: reg.event.departmentId });
-  return reg;
+  const eventRef = { id: reg.eventId, departmentId: reg.event.departmentId };
+  if (!canReadRegistrationSummary(principal, eventRef)) {
+    throw new NotFoundError('Registration not found');
+  }
+  return canReadParticipantData(principal, eventRef)
+    ? reg
+    : withoutParticipantData(reg);
 }
 
 export async function listEventRegistrations(principal, eventId, query) {
@@ -619,6 +683,7 @@ export async function listEventRegistrations(principal, eventId, query) {
   if (!event) throw new NotFoundError('Event not found');
   assertEventVisible(principal, event);
 
+  const canSeeParticipantData = canReadParticipantData(principal, event);
   const { page, limit, skip, take } = getPagination(query);
   const where = { eventId };
   if (query.status) where.status = query.status;
@@ -651,7 +716,9 @@ export async function listEventRegistrations(principal, eventId, query) {
     can(principal, 'payment:read_assigned', { eventId, departmentId: event.departmentId }) ||
     can(principal, 'payment:verify', { eventId, departmentId: event.departmentId });
 
-  let data = rows;
+  let data = canSeeParticipantData
+    ? rows
+    : rows.map((row) => withoutParticipantData(row));
   if (canReadPayments && rows.length > 0) {
     const submissions = await prisma.paymentSubmission.findMany({
       where: { registrationId: { in: rows.map((row) => row.id) } },
@@ -674,7 +741,7 @@ export async function listEventRegistrations(principal, eventId, query) {
         latestByRegistration.set(submission.registrationId, submission);
       }
     }
-    data = rows.map((row) => ({
+    data = data.map((row) => ({
       ...row,
       latestPayment: latestByRegistration.get(row.id) ?? null,
     }));
@@ -720,24 +787,28 @@ export async function reviewRegistration(principal, id, action, { reason = null,
       },
     });
     if (!reg) throw new NotFoundError('Registration not found');
-    const reviewPermission =
-      action === 'approve'
-        ? 'registration:approve'
-        : action === 'reject'
-          ? 'registration:reject'
-          : 'registration:waitlist';
+    const reviewPermission = action === 'approve' ? 'registration:approve' : 'registration:reject';
     assertEventPermission(principal, { id: reg.eventId, departmentId: reg.event.departmentId }, reviewPermission);
 
     if (!canRegistrationTransition(action, reg.status)) {
       throw new ConflictError(`Cannot ${action} a registration in ${reg.status} status`, 'invalid_transition');
     }
 
-    const historyStatus = action === 'approve' ? 'APPROVED' : action === 'reject' ? 'REJECTED' : 'WAITLISTED';
+    // Payments are not refunded, so a participant whose money has been accepted
+    // must not lose the seat.
+    if (action === 'reject' && reg.paymentStatus === 'VERIFIED') {
+      throw new ConflictError(
+        'This participant’s payment is already verified and refunds are not supported, so the registration cannot be rejected',
+        'payment_already_verified',
+      );
+    }
+
+    const historyStatus = action === 'approve' ? 'APPROVED' : 'REJECTED';
     let status = historyStatus;
 
     // Capacity accounting: a PENDING/APPROVED/CONFIRMED registration already
-    // holds a slot. WAITLISTED does not. Moving into the waitlist releases a
-    // slot; approving a waitlisted entry must claim one.
+    // holds a slot. WAITLISTED (only on rows from earlier versions) does not, so
+    // approving one must claim a slot.
     const heldCapacity = CAPACITY_HOLDING_STATUSES.includes(reg.status);
 
     if (action === 'approve' && reg.status === 'WAITLISTED') {
@@ -792,130 +863,6 @@ export async function reviewRegistration(principal, id, action, { reason = null,
   }
 
   return result.updated;
-}
-
-/**
- * Self-cancellation (D-17 default: allowed for PENDING/APPROVED/CONFIRMED before
- * the event starts). Releases capacity atomically.
- */
-export async function cancelRegistration(userId, id, { reason = null } = {}) {
-  const prisma = getPrisma();
-
-  const result = await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM events WHERE id = (SELECT event_id FROM registrations WHERE id = ${id}::uuid) FOR UPDATE`;
-    const reg = await tx.registration.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        userId: true,
-        eventId: true,
-        status: true,
-        paymentStatus: true,
-        event: { select: { startAt: true, title: true } },
-      },
-    });
-    if (!reg || reg.userId !== userId) throw new NotFoundError('Registration not found');
-
-    if (!canRegistrationTransition('cancel', reg.status)) {
-      throw new ConflictError(`Cannot cancel a registration in ${reg.status} status`, 'invalid_transition');
-    }
-    if (Date.now() >= new Date(reg.event.startAt).getTime()) {
-      throw new UnprocessableError('Cannot cancel after the event has started', 'cancellation_window_closed');
-    }
-
-    const attendance = await tx.attendanceRecord.findUnique({
-      where: { registrationId: id },
-      select: { id: true },
-    });
-    if (attendance) {
-      throw new ConflictError(
-        'Cannot cancel a registration that has already been checked in',
-        'already_checked_in',
-      );
-    }
-    const usedTicket = await tx.ticket.findFirst({
-      where: { registrationId: id, status: 'USED' },
-      select: { id: true },
-    });
-    if (usedTicket) {
-      throw new ConflictError(
-        'Cannot cancel a registration with a used ticket',
-        'already_checked_in',
-      );
-    }
-
-    const updated = await tx.registration.update({
-      where: { id },
-      data: { status: 'CANCELLED', cancelledAt: new Date() },
-      select: SELECT,
-    });
-    // Only release a capacity slot if this registration actually held one.
-    // (A WAITLISTED registration never incremented the counter; decrementing it
-    // would drive registered_count below zero and violate the DB check.)
-    if (CAPACITY_HOLDING_STATUSES.includes(reg.status)) {
-      await tx.event.updateMany({
-        where: { id: reg.eventId, registeredCount: { gt: 0 } },
-        data: { registeredCount: { decrement: 1 } },
-      });
-    }
-    // Revoke any active ticket for this registration.
-    await tx.ticket.updateMany({
-      where: { registrationId: id, status: { in: ['ACTIVE', 'USED'] } },
-      data: { status: 'REVOKED', revokedAt: new Date() },
-    });
-    await writeHistory(tx, id, reg.status, 'CANCELLED', userId, reason);
-
-    // A cancelled registration that already has money attributed to it needs
-    // human follow-up. Surface it to the assigned verifiers.
-    const needsPaymentFollowup =
-      reg.paymentStatus === 'VERIFIED' || reg.paymentStatus === 'SUBMITTED' || reg.paymentStatus === 'UNDER_REVIEW';
-
-    let verifierIds = [];
-    if (needsPaymentFollowup) {
-      const assignments = await tx.eventAssignment.findMany({
-        where: { eventId: reg.eventId, assignmentType: 'PAYMENT_VERIFIER' },
-        select: { userId: true },
-      });
-      verifierIds = assignments.map((a) => a.userId);
-      await recordAudit(
-        {
-          actorId: userId,
-          action: 'registration.cancel.payment_followup',
-          targetType: 'registration',
-          targetId: id,
-          before: { paymentStatus: reg.paymentStatus },
-          after: { requiresPaymentFollowup: true },
-        },
-        tx,
-      );
-    }
-
-    await recordAudit(
-      { actorId: userId, action: 'registration.cancel', targetType: 'registration', targetId: id, before: { status: reg.status }, reason },
-      tx,
-    );
-
-    return { updated, verifierIds, eventTitle: reg.event.title, needsPaymentFollowup };
-  });
-
-  if (result.needsPaymentFollowup && result.verifierIds.length > 0) {
-    notifyEventUpdate(result.verifierIds, {
-      eventId: result.updated.eventId,
-      eventTitle: result.eventTitle,
-      message: 'a participant with a recorded payment cancelled; payment follow-up is required',
-    }).catch(() => {});
-  }
-
-  return result.updated;
-}
-
-export function waitlistNotApproved() {
-  throw new FeatureUnavailableError('Waiting list is not enabled (decision D-B pending)');
-}
-
-/** Move a PENDING registration to the waitlist (D-B resolved). */
-export async function waitlistRegistration(principal, id, { reason = null, ip = null } = {}) {
-  return reviewRegistration(principal, id, 'waitlist', { reason, ip });
 }
 
 // ---------------------------------------------------------------------------

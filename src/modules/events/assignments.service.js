@@ -509,7 +509,8 @@ export async function updateAssignment(principal, eventId, assignmentId, input, 
 export async function removeAssignment(principal, eventId, assignmentId, { ip = null } = {}) {
   const prisma = getPrisma();
   const event = await loadEventForAssignment(prisma, principal, eventId);
-  assertEventMutable(event);
+  // Revocation must stay available after an event ends/cancels/archives, so
+  // stale access can always be removed even though new assignments are locked.
   const authority = assertCanAssign(principal, event);
 
   const assignment = await prisma.eventAssignment.findFirst({
@@ -571,45 +572,31 @@ export async function removeAssignment(principal, eventId, assignmentId, { ip = 
 
 export async function listMyAssignmentsForUser(userId) {
   const prisma = getPrisma();
-  const [rows, adminRole] = await Promise.all([
-    prisma.eventAssignment.findMany({
-      where: { userId },
-      orderBy: [{ createdAt: 'desc' }],
-      select: {
-        ...ASSIGNMENT_SELECT,
-        event: {
-          select: {
-            id: true,
-            title: true,
-            status: true,
-            startAt: true,
-            endAt: true,
-            venue: true,
-            visibility: true,
-            category: { select: { id: true, name: true, slug: true } },
-            department: { select: { id: true, name: true, code: true } },
-          },
+  const rows = await prisma.eventAssignment.findMany({
+    where: { userId },
+    orderBy: [{ createdAt: 'desc' }],
+    select: {
+      ...ASSIGNMENT_SELECT,
+      event: {
+        select: {
+          id: true,
+          title: true,
+          status: true,
+          startAt: true,
+          endAt: true,
+          venue: true,
+          visibility: true,
+          category: { select: { id: true, name: true, slug: true } },
+          department: { select: { id: true, name: true, code: true } },
         },
       },
-    }),
-    prisma.userRole.findFirst({
-      where: { userId, role: { name: 'ADMIN' } },
-      select: { id: true },
-    }),
-  ]);
-
-  // The Admin role has no registration capability; do not advertise
-  // registration actions in its assignment links even though the assignment
-  // bundle is the shared organizer bundle.
-  return rows.map((row) => {
-    const assignment = toResponse(row);
-    if (adminRole) {
-      assignment.effectivePermissions = assignment.effectivePermissions.filter(
-        (key) => !key.startsWith('registration:'),
-      );
-    }
-    return assignment;
+    },
   });
+
+  // The Admin role has no account-level registration capability. An explicit
+  // event assignment still supplies event-scoped rights, so the assignment's
+  // effective permissions are returned exactly as resolved by the backend.
+  return rows.map(toResponse);
 }
 
 export async function listAssignmentHistory(principal, eventId, query) {
@@ -648,7 +635,10 @@ export async function listAssignmentHistory(principal, eventId, query) {
  */
 export async function listAssignableUsers(principal, eventId, query) {
   const prisma = getPrisma();
-  await loadEventForAssignment(prisma, principal, eventId);
+  const event = await loadEventForAssignment(prisma, principal, eventId);
+  // A volunteer coordinator may be a student. They can find people to assign, but
+  // must not be able to read (or guess, by searching) everyone's contact details.
+  const canSeeContacts = assignmentAuthority(principal, event) === 'manager';
 
   const { page, limit, skip, take } = getPagination(query);
 
@@ -657,10 +647,14 @@ export async function listAssignableUsers(principal, eventId, query) {
   if (query.q) {
     where.OR = [
       { fullName: { contains: query.q, mode: 'insensitive' } },
-      { email: { contains: query.q, mode: 'insensitive' } },
       { studentId: { contains: query.q, mode: 'insensitive' } },
       { employeeId: { contains: query.q, mode: 'insensitive' } },
-      { phone: { contains: query.q, mode: 'insensitive' } },
+      ...(canSeeContacts
+        ? [
+            { email: { contains: query.q, mode: 'insensitive' } },
+            { phone: { contains: query.q, mode: 'insensitive' } },
+          ]
+        : []),
     ];
   }
   if (query.role) {
@@ -695,10 +689,10 @@ export async function listAssignableUsers(principal, eventId, query) {
     data: rows.map((user) => ({
       id: user.id,
       fullName: user.fullName,
-      email: user.email,
+      email: canSeeContacts ? user.email : null,
       studentId: user.studentId,
       employeeId: user.employeeId,
-      phone: user.phone,
+      phone: canSeeContacts ? user.phone : null,
       department: user.department,
       roles: user.userRoles.map((ur) => ur.role.name),
     })),

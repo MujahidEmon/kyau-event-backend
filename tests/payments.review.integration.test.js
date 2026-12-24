@@ -183,6 +183,71 @@ suite('Payment review integration (real DB)', () => {
     expect(dbReg.paymentStatus).toBe('VERIFIED');
   });
 
+  it('an explicit approvePending verifies, confirms, and issues a ticket for a pending registration', async () => {
+    const event = await makePaidEvent({ requiresApproval: true });
+    await assignVerifier(event.id, ids.verifier);
+    const { submission, registration } = await registerAndSubmit(ids.payer, event.id, 'PENDING-CONFIRM');
+
+    const res = await reviewAs(ids.verifier, submission.id, 'verify', { approvePending: true });
+    expect(res.status).toBe(200);
+    expect(res.body.data.approvedPending).toBe(true);
+    expect(res.body.data.registration.status).toBe('CONFIRMED');
+
+    const dbReg = await prisma.registration.findUnique({ where: { id: registration.id } });
+    expect(dbReg.status).toBe('CONFIRMED');
+    expect(dbReg.paymentStatus).toBe('VERIFIED');
+    const ticket = await prisma.ticket.findFirst({ where: { registrationId: registration.id, status: 'ACTIVE' } });
+    expect(ticket).not.toBeNull();
+
+    const history = await prisma.registrationStatusHistory.findMany({
+      where: { registrationId: registration.id },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(history.some((row) => row.fromStatus === 'PENDING' && row.toStatus === 'APPROVED')).toBe(true);
+    expect(history.some((row) => row.fromStatus === 'APPROVED' && row.toStatus === 'CONFIRMED')).toBe(true);
+  });
+
+  it('bulk verify verifies all pending submissions and reports per-item results', async () => {
+    const event = await makePaidEvent({ requiresApproval: true });
+    await assignVerifier(event.id, ids.verifier);
+    const a = await registerAndSubmit(ids.payer, event.id, 'BULK-A');
+    const b = await registerAndSubmit(ids.student, event.id, 'BULK-B');
+
+    const token = await helpers.token(ids.verifier);
+    const res = await request(app)
+      .post(`/api/v1/events/${event.id}/payment-submissions/bulk-verify`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ allPending: true, approvePending: true });
+    expect(res.status).toBe(200);
+    expect(res.body.data.total).toBe(2);
+    expect(res.body.data.verified).toBe(2);
+    expect(res.body.data.confirmed).toBe(2);
+    expect(res.body.data.results.every((row) => row.ok && row.confirmed)).toBe(true);
+
+    const regs = await prisma.registration.findMany({
+      where: { id: { in: [a.registration.id, b.registration.id] } },
+    });
+    expect(regs.every((reg) => reg.status === 'CONFIRMED' && reg.paymentStatus === 'VERIFIED')).toBe(true);
+
+    // Re-running allPending finds nothing left to verify.
+    const again = await request(app)
+      .post(`/api/v1/events/${event.id}/payment-submissions/bulk-verify`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ allPending: true });
+    expect(again.status).toBe(200);
+    expect(again.body.data.total).toBe(0);
+  });
+
+  it('bulk verify rejects callers who are not assigned verifiers (403)', async () => {
+    const event = await makePaidEvent();
+    const token = await helpers.token(ids.student);
+    const res = await request(app)
+      .post(`/api/v1/events/${event.id}/payment-submissions/bulk-verify`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ allPending: true });
+    expect(res.status).toBe(403);
+  });
+
   it('reject requires a reason and keeps the registration unconfirmed', async () => {
     const event = await makePaidEvent({ requiresApproval: false });
     await assignVerifier(event.id, ids.verifier);

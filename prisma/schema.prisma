@@ -165,6 +165,7 @@ enum MediaPurpose {
   PAYMENT_PROOF
   REGISTRATION_DOCUMENT
   SPEAKER_PHOTO
+  PROFILE_PHOTO
   OTHER
 }
 
@@ -246,6 +247,7 @@ model User {
   // Faculty/staff identifier used for assignments and directory search.
   employeeId   String?    @unique @map("employee_id")
   phone        String?    @map("contact_no")
+  avatarMediaId String?   @unique @map("avatar_media_id") @db.Uuid
   passwordHash String     @map("password_hash")
   departmentId String?    @map("department_id") @db.Uuid
   status       UserStatus @default(PENDING)
@@ -254,7 +256,8 @@ model User {
   createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz
   updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz
 
-  department Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  department  Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  avatarMedia MediaAsset?  @relation("UserAvatar", fields: [avatarMediaId], references: [id], onDelete: SetNull)
 
   userRoles                UserRole[]
   refreshTokens            RefreshToken[]
@@ -392,7 +395,7 @@ model EventAssignment {
   permissionsOverride Json?          @map("permissions_override") @db.JsonB
   assignedById       String?         @map("assigned_by") @db.Uuid
   createdAt          DateTime        @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt          DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+  updatedAt          DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
 
   event      Event           @relation(fields: [eventId], references: [id], onDelete: Cascade)
   user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -956,6 +959,7 @@ model MediaAsset {
   createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz
 
   owner User @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
+  avatarFor User? @relation("UserAvatar")
 
   eventCovers           Event[]                @relation("EventCover")
   speakerPhotos         Speaker[]              @relation("SpeakerPhoto")

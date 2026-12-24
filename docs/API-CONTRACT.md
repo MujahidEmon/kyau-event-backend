@@ -386,8 +386,8 @@ Every lifecycle transition writes an `event_status_history` row and an
 | `GET /registrations/{id}/status-history` | implemented | Paginated, chronological. |
 | `POST /registrations/{id}/approve` | implemented | `registration:approve`; cascades to `CONFIRMED` only when payment satisfied. |
 | `POST /registrations/{id}/reject` | implemented | Reason required (3–500); decrements `registeredCount`. |
-| `POST /registrations/{id}/cancel` | implemented | Self-cancel before `event.startAt`; decrements capacity. |
-| `POST /registrations/{id}/waitlist` | **501** | Waiting list not approved (D-B). |
+| `POST /registrations/{id}/cancel` | **removed** | No participant cancellation in this version. |
+| `POST /registrations/{id}/waitlist` | **removed** | No waiting list in this version. |
 | `GET/POST/PATCH/DELETE /events/{eventId}/registration-form-fields` | implemented | Management requires `event:update`; delete blocked when answers exist (`409 field_has_answers`). |
 
 **Mount order matters:** `eventsRouter` is mounted before the event-scoped
@@ -540,6 +540,7 @@ same-reference duplicate → 409 `duplicate_payment_reference`; free event → 4
 | PY-09 | `GET /payment-submissions/{id}` | Submission detail | Required | P-03 / P-04 | `200` | 403, 404 |
 | PY-10 | `GET /payment-submissions/{id}/proof` | Signed proof URL | Required | F-01 | `200` URL | 403, 404 |
 | PY-11 | `POST /payment-submissions/{id}/verify` | Verify payment | Required | PV-01 | `200` | 403, 409 |
+| PY-11b | `POST /events/{eventId}/payment-submissions/bulk-verify` | Verify many submissions | Required | PV-01 | `200` | 400, 403, 404 |
 | PY-12 | `POST /payment-submissions/{id}/reject` | Reject payment | Required | PV-02 | `200` | 400, 403, 409 |
 | PY-13 | `POST /payment-submissions/{id}/request-resubmission` | Request resubmission | Required | PV-03 | `200` | 400, 403, 409 |
 | PY-14 | `POST /payment-submissions/{id}/notes` | Internal note | Required | PV-04 | `201` | 400, 403 |
@@ -621,7 +622,8 @@ Errors: `400`, `403`, `404`, `409` (`duplicate_payment_reference`/`invalid_trans
 
 ### 8.5 Verification endpoints — bodies & effects
 
-- `verify` (PV-01): body `{ "note"?: string }`. Guard: caller has `PAYMENT_VERIFIER` on **this** event (`403 not_assigned_verifier` otherwise); submission status `SUBMITTED|UNDER_REVIEW`; amount/ref sanity re-checked. Effect: append `payment_reviews(VERIFY)`, submission & registration `paymentStatus=VERIFIED`, then **re-evaluate confirmation** (see §8.6).
+- `verify` (PV-01): body `{ "note"?: string, "approvePending"?: boolean }`. Guard: caller has `PAYMENT_VERIFIER` on **this** event (`403 not_assigned_verifier` otherwise); submission status `SUBMITTED|UNDER_REVIEW`; amount/ref sanity re-checked. Effect: append `payment_reviews(VERIFY)`, submission & registration `paymentStatus=VERIFIED`, then **re-evaluate confirmation** (see §8.6). Plain verify leaves a `PENDING` registration `PENDING`. With `approvePending: true`, a `PENDING` registration is explicitly approved in the same transaction (history `PENDING → APPROVED`, audit) so the cascade confirms it, issues its ticket, and queues the ticket email. Default `false` preserves the two-stage approval rule.
+- `bulk-verify` (PV-01b): body `{ "submissionIds"?: uuid[], "allPending"?: boolean, "note"?: string, "approvePending"?: boolean }` — exactly one of `submissionIds` (up to 500) or `allPending` (every `SUBMITTED`/`UNDER_REVIEW` submission for the event, up to 500). Each item is verified independently with the same rules as PY-11; the response reports `{ total, verified, failed, confirmed, results }` with per-item `{ id, ok, code?, message?, ... }`. Ticket-email processing for a bulk batch is kicked once rather than per item.
 - `reject` (PV-02): `{ "reason": string }` required (5–500). Effect: append review, `paymentStatus=REJECTED`; registration unchanged/unconfirmed; new submission allowed later.
 - `request-resubmission` (PV-03): `{ "reason": string }` required. Effect: `paymentStatus=RESUBMISSION_REQUIRED`; prior submission/decision preserved.
 - `notes` (PV-14): `{ "note": string }`; internal only, never shown to participant.
@@ -646,7 +648,7 @@ On `VERIFIED`, in the **same transaction**, evaluate the confirmation predicate 
 
 | Endpoint | Status | Notes |
 |---|---|---|
-| `GET /registrations/{id}/ticket` | implemented | Owner only; 409 unless `CONFIRMED`; returns an opaque 256-bit token + `qrPayload`. Refreshes the active token in place on each retrieval. |
+| `GET /registrations/{id}/ticket` | implemented | Owner only; 409 unless `CONFIRMED`; returns the ticket's fixed signed QR token + `qrPayload`. Re-fetch returns the same token (also identical to the ticket email). |
 | `POST /tickets/{ticketId}/reissue` | implemented | Staff with `event:update`; revokes the current ticket and issues a new one, preserving the reissue chain. |
 | `POST /events/{id}/attendance/check-in` | implemented | Body `{ token }`. Event-assigned `SCANNER`/`ORGANIZER` only. Atomic one-shot claim. |
 | `POST /events/{id}/attendance/manual` | implemented | Body `{ registrationId, reason }`. SCANNER/ORGANIZER only (D-26); audited. |
@@ -667,10 +669,7 @@ On `VERIFIED`, in the **same transaction**, evaluate the confirmation predicate 
 | Caller not assigned to this event | `403` |
 | Already checked in (manual) | `409 already_checked_in` |
 
-**Concurrency.** `UPDATE tickets SET used_at=now(), used_by=$staff WHERE
-token_hash=$h AND used_at IS NULL AND status='ACTIVE' AND event_id=$event
-RETURNING …` plus unique `attendance_records.registration_id`. Verified with a
-6-way concurrent scan: exactly one success.
+**Concurrency.** The atomic claim signs the scanned token (HMAC + ticket row id/issuedAt) or matches a legacy `token_hash`, then `UPDATE tickets SET used_at=now(), used_by=$staff WHERE id=$ticketId AND issued_at=$issuedAt AND used_at IS NULL AND status='ACTIVE' AND event_id=$event RETURNING …` plus unique `attendance_records.registration_id`. Verified with a 6-way concurrent scan: exactly one success.
 
 **Scanner response minimization.** Only `attendanceId, registrationId,
 participantName, eventId, method, checkedInAt, status`.
@@ -685,13 +684,17 @@ Attendance check-in endpoints are **Prompt 17** and are not implemented yet.
 
 | Endpoint | Status | Notes |
 |---|---|---|
-| `GET /registrations/{id}/ticket` | implemented | Owner only; 409 unless `CONFIRMED`; returns an opaque 256-bit token + `qrPayload` (identical). Refreshes the active token in place on each retrieval. |
+| `GET /registrations/{id}/ticket` | implemented | Owner only; 409 unless `CONFIRMED`; returns the fixed signed QR token + `qrPayload` (identical). Re-fetch never changes it. |
 | `POST /tickets/{ticketId}/reissue` | implemented | Staff with `event:update`; revokes the current ticket and issues a new one, preserving the reissue chain. |
 
-**Payload safety.** The QR payload is the opaque token only — no student id,
-phone, email, event title, fee, or payment data. Only `sha256(token)` is stored
-(`token_hash`); it never appears in a response. Tests assert the payload matches
-no PII pattern and that responses contain neither `tokenHash` nor personal data.
+**Payload safety.** The QR payload is a signed token bound to the ticket row
+(`t1.<ticketId>.<issuedAtMs>.<hmac>`). It carries no student id, phone, email,
+event title, fee, or payment data, and the student cannot alter it. The same
+fixed token is rendered in the app, web, and ticket email. A random
+`token_hash` is retained as a legacy check-in backstop and never appears in a
+response. Tests assert the payload matches no PII pattern, cannot be tampered
+with, is stable across fetches, matches the email derivation, and that
+responses contain neither `tokenHash` nor personal data.
 
 **Issuance rule.** Tickets are issued only when a registration becomes
 `CONFIRMED`, inside the same transaction. Free auto-approved registrations,
@@ -716,7 +719,7 @@ issue a ticket. `PENDING`/`REJECTED`/cancelled registrations get none.
 ### 9.2 `GET /registrations/{id}/ticket` — detail
 
 - Guard: caller owns registration; registration `CONFIRMED`; ticket `ACTIVE`.
-- Returns raw opaque token **once-per-fetch to the owner** and a QR payload; never `token_hash`.
+- Returns the fixed signed token (same value on every fetch and in the ticket email) and `qrPayload`; never `token_hash`.
 - `409` if registration not confirmed; `404` if no ticket.
 
 ```json
@@ -727,8 +730,8 @@ issue a ticket. `PENDING`/`REJECTED`/cancelled registrations get none.
     "ticketId": "uuid",
     "eventId": "uuid",
     "status": "ACTIVE",
-    "token": "opaque-256bit-token",
-    "qrPayload": "opaque-256bit-token",
+    "token": "t1.<ticketId>.<issuedAtMs>.<hmac>",
+    "qrPayload": "t1.<ticketId>.<issuedAtMs>.<hmac>",
     "issuedAt": "2026-11-30T09:20:00Z"
   },
   "meta": null
@@ -737,15 +740,15 @@ issue a ticket. `PENDING`/`REJECTED`/cancelled registrations get none.
 
 ### 9.3 `POST /events/{eventId}/attendance/check-in` — detail (critical)
 
-Request: `{ "token": "opaque-256bit-token" }`.
+Request: `{ "token": "t1.<ticketId>.<issuedAtMs>.<hmac>" }`.
 Guards `[CONFIRMED]`:
 1. Caller is `SCANNER`/`ORGANIZER` **assigned to this event** (A-02) → else `403`.
-2. Hash token (sha256) → resolve ticket. Not found → `404 ticket_invalid`.
-3. `ticket.event_id === path eventId` → else `409 wrong_event`.
+2. Verify the signed token (or legacy sha256 hash) → resolve ticket. Not found / bad signature → `404 ticket_invalid`.
+3. `ticket.event_id === path eventId` → else `404` (no disclosure).
 4. Ticket `ACTIVE` → else `409 ticket_revoked|ticket_already_used`.
 5. Registration `CONFIRMED` → else `409 invalid_transition`.
 6. Check-in window open `[OPEN]` (event start ± window).
-7. Atomic claim: `UPDATE tickets SET used_at=now(), used_by=$staff WHERE token_hash=$h AND used_at IS NULL AND event_id=$e RETURNING id, registration_id;` zero rows → `409 ticket_already_used`.
+7. Atomic claim by `id` + `issued_at` (or legacy `token_hash`) with `used_at IS NULL`; zero rows → `409 ticket_already_used`.
 8. Insert `attendance_records` (unique `registration_id`); audit.
 
 Success `200` (minimal data — no PII beyond name/status):
@@ -938,6 +941,7 @@ event but cannot read aggregates about other people.
 | `GET /events/{id}/reports/attendance` | implemented | Attended vs confirmed, attendance %, split by QR/MANUAL. |
 | `GET /events/{id}/reports/committees` | implemented | Committees count and task counts by status. |
 | `GET /events/{id}/reports/participants.csv` | implemented | CSV export with the same authorization; audited. |
+| `GET /events/{id}/reports/{summary,attendance,participants,payments}.pdf` | implemented | PDF download, audited. `summary`/`attendance`: `report:export`; `participants`: `report:export` or `registration:export`; `payments`: `payment:read_assigned`. Attendance lists check-in date and time. Up to 3 000 rows. |
 
 **Pagination.** List-style report data is paginated (`page`, `limit`, `meta`);
 aggregate summaries are returned whole.

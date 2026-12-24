@@ -189,7 +189,7 @@ suite('Event team assignments (real DB)', () => {
   });
 
   it('creates and assigns a custom event role', async () => {
-    const role = await post(ids.superAdmin, `/api/v1/events/${ids.eventA}/event-roles`, {
+    const role = await post(ids.hod1, `/api/v1/events/${ids.eventA}/event-roles`, {
       name: 'Registration Desk',
       permissions: ['registration:read_assigned', 'registration:approve'],
     });
@@ -205,7 +205,7 @@ suite('Event team assignments (real DB)', () => {
     expect(assignment.body.data.effectivePermissions).toContain('registration:approve');
 
     // Deleting a role that is still assigned is blocked.
-    const blocked = await del(ids.superAdmin, `/api/v1/events/${ids.eventA}/event-roles/${roleId}`);
+    const blocked = await del(ids.hod1, `/api/v1/events/${ids.eventA}/event-roles/${roleId}`);
     expect(blocked.status).toBe(409);
     expect(blocked.body.code).toBe('role_in_use');
 
@@ -251,5 +251,24 @@ suite('Event team assignments (real DB)', () => {
   it('does not expose staff endpoints to a participant', async () => {
     const res = await get(ids.student1, `/api/v1/events/${ids.eventA}/assignments`);
     expect([403, 404]).toContain(res.status);
+  });
+
+  it('allows removing an assignment after the event reaches a terminal status', async () => {
+    const created = await post(ids.hod2, `/api/v1/events/${ids.eventB}/assignments`, {
+      userId: ids.student2,
+      assignmentType: 'EVENT_STAFF',
+    });
+    expect(created.status).toBe(201);
+
+    await prisma.event.update({
+      where: { id: ids.eventB },
+      data: { status: 'COMPLETED' },
+    });
+
+    const removed = await del(
+      ids.hod2,
+      `/api/v1/events/${ids.eventB}/assignments/${created.body.data.id}`,
+    );
+    expect(removed.status).toBe(204);
   });
 });

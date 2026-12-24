@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { PNG_BYTES } from './helpers/files.js';
 
 // Adversarial security probes (Prompt 23). Each test documents an ATTACK and the
 // expected defence. Failures here are real findings.
@@ -88,17 +89,17 @@ beforeAll(async () => {
   ids.cat = (await prisma.eventCategory.findUnique({ where: { slug: 'seminar' } })).id;
 
   const now = Date.now();
-  const mkEvent = (title, deptId, createdById) => prisma.event.create({ data: {
+  const mkEvent = (title, deptId, createdById, visibility) => prisma.event.create({ data: {
     title, slug: `${title.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}`, description: 'security test',
-    categoryId: ids.cat, departmentId: deptId, createdById, status: 'PUBLISHED', visibility: 'PRIVATE',
+    categoryId: ids.cat, departmentId: deptId, createdById, status: 'PUBLISHED', visibility,
     venue: 'H', timezone: 'Asia/Dhaka',
     startAt: new Date(now + 10 * 864e5), endAt: new Date(now + 10 * 864e5 + 36e5),
     registrationOpenAt: new Date(now - 864e5), registrationCloseAt: new Date(now + 8 * 864e5),
     capacity: 5, requiresApproval: false,
   } });
 
-  const eA = await mkEvent('SEC Test Event A', dA.id, orgA.id);
-  const eB = await mkEvent('SEC Test Event B', dB.id, daB.id);
+  const eA = await mkEvent('SEC Test Event A', dA.id, orgA.id, 'PUBLIC');
+  const eB = await mkEvent('SEC Test Event B', dB.id, daB.id, 'PRIVATE');
   Object.assign(ids, { eA: eA.id, eB: eB.id });
 
   await prisma.eventAssignment.create({ data: { eventId: eA.id, userId: orgA.id, assignmentType: 'ORGANIZER' } });
@@ -291,7 +292,7 @@ suite('Security audit — probes', () => {
   it('U3: another user cannot read my uploaded media (403/404)', async () => {
     const tokA = await helpers.token(ids.stA);
     const up = await request(app).post('/api/v1/media/uploads').set(auth(tokA))
-      .field('purpose', 'OTHER').attach('file', Buffer.from('hello'), { filename: 'a.png', contentType: 'image/png' });
+      .field('purpose', 'OTHER').attach('file', PNG_BYTES, { filename: 'a.png', contentType: 'image/png' });
     expect(up.status).toBe(201);
 
     const tokB = await helpers.token(ids.stB);
@@ -339,7 +340,9 @@ suite('Security audit — probes', () => {
     const res = await request(app).get(`/api/v1/registrations/${confirmed.id}/ticket`).set(auth(stTok));
 
     const payload = res.body.data.qrPayload;
-    expect(payload).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(payload).toMatch(
+      /^t1\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.\d+\.[A-Za-z0-9_-]{43}$/i,
+    );
     expect(payload).not.toContain('@');
     expect(JSON.stringify(res.body)).not.toContain(EMAILS.studentA);
     expect(JSON.stringify(res.body)).not.toContain('tokenHash');

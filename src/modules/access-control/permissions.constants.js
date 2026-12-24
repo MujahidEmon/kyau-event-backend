@@ -35,9 +35,9 @@ export const PERMISSION_KEYS = Object.freeze([
   'venue:read', 'venue:manage', 'venue:request', 'venue:approve', 'venue:cancel',
   'venue:read_allocations',
   // registration
-  'registration:create_self', 'registration:read_self', 'registration:cancel_self',
+  'registration:create_self', 'registration:read_self',
   'registration:read_assigned', 'registration:read_dept', 'registration:read_participant_data',
-  'registration:approve', 'registration:reject', 'registration:waitlist', 'registration:export',
+  'registration:approve', 'registration:reject', 'registration:export',
   // payment
   'payment:submit_self', 'payment:read_self', 'payment:read_assigned', 'payment:configure',
   'payment:verify', 'payment:reject', 'payment:request_resubmission', 'payment:add_note',
@@ -55,17 +55,37 @@ export const PERMISSION_KEYS = Object.freeze([
   'feedback:submit_self', 'feedback:read_summary',
 ]);
 
+/**
+ * Keys that change an event or run it. For events created by someone else a
+ * Super Admin only reviews (approve / reject), so these do not come with the role.
+ * Enforced in `middlewares/access-policy.js`; hidden from clients by
+ * `scopedPermissions`.
+ */
+export const EVENT_MANAGEMENT_KEYS = Object.freeze([
+  'event:update_draft', 'event:update', 'event:submit', 'event:publish', 'event:cancel',
+  'event:complete', 'event:archive', 'event:assign_staff',
+  'food:manage', 'volunteer:manage',
+  'venue:request',
+  'registration:approve', 'registration:reject',
+  'payment:configure', 'payment:verify', 'payment:reject', 'payment:request_resubmission', 'payment:add_note',
+  'attendance:checkin', 'attendance:manual_checkin', 'attendance:correct',
+  'committee:manage', 'committee:manage_tasks', 'committee:update_own_task',
+  'certificate:issue', 'certificate:revoke',
+]);
+
 /** Permission keys that a self-scoped role (Student/Guest) receives. */
-const SELF_SERVICE_PERMISSIONS = [
+export const SELF_SERVICE_PERMISSIONS = [
   'user:read_self',
   'user:update_self',
   'registration:create_self',
   'registration:read_self',
-  'registration:cancel_self',
   'payment:submit_self',
   'payment:read_self',
   'certificate:read_self',
   'feedback:submit_self',
+  // Reading public event sub-resources (sessions, speakers, tour plan) for a
+  // published public event. Object-level visibility is checked in the service.
+  'event:read_public',
   // Reading the venue catalogue is not sensitive: both clients need it to render
   // the venue picker during event creation and to show a venue's name/booking
   // state on event detail pages.
@@ -88,7 +108,8 @@ export const ROLE_DEFINITIONS = Object.freeze({
   // staff. Department events belong to the department HOD/faculty scope, so the
   // Admin role carries no broad event/registration/payment/report grants.
   // Creating a central event auto-assigns the Admin as its EVENT_ORGANIZER,
-  // which supplies the operational rights for that event only.
+  // which supplies the operational rights for that event only (including
+  // event-scoped registration management, never account-level registration).
   ADMIN: {
     scope: 'GLOBAL',
     permissions: [
@@ -132,7 +153,6 @@ export const ROLE_DEFINITIONS = Object.freeze({
       'registration:read_participant_data',
       'registration:approve',
       'registration:reject',
-      'registration:waitlist',
       'registration:export',
       'payment:configure',
       // NOTE: payment verification/read/proof omitted for Dept Admin — D-F
@@ -157,6 +177,7 @@ export const ROLE_DEFINITIONS = Object.freeze({
     scope: 'DEPARTMENT',
     // Legacy alias of FACULTY, kept for existing grants and clients.
     permissions: [
+      ...SELF_SERVICE_PERMISSIONS,
       'department:read',
       'event:create',
       'event:update_draft',
@@ -164,13 +185,11 @@ export const ROLE_DEFINITIONS = Object.freeze({
       'event:submit',
       'event:read_dept',
       'event:assign_staff',
-      'venue:read',
       'venue:read_allocations',
       'registration:read_dept',
       'registration:read_participant_data',
       'registration:approve',
       'registration:reject',
-      'registration:waitlist',
       'registration:export',
       'payment:configure',
       'attendance:checkin',
@@ -192,10 +211,13 @@ export const ROLE_DEFINITIONS = Object.freeze({
   // FACULTY is the primary faculty role. It can manage department events end to
   // end (details, forms, staff, registrations, payments configuration, check-in,
   // committees, certificates, reports); sensitive post-approval edits re-open
-  // HOD approval and publishing stays with HOD/Admin/Super Admin.
+  // HOD approval and publishing stays with HOD/Admin/Super Admin. It also has
+  // the self-service participant keys so faculty can register for eligible
+  // events when the event enables faculty registration.
   FACULTY: {
     scope: 'DEPARTMENT',
     permissions: [
+      ...SELF_SERVICE_PERMISSIONS,
       'department:read',
       'event:create',
       'event:update_draft',
@@ -203,13 +225,11 @@ export const ROLE_DEFINITIONS = Object.freeze({
       'event:submit',
       'event:read_dept',
       'event:assign_staff',
-      'venue:read',
       'venue:read_allocations',
       'registration:read_dept',
       'registration:read_participant_data',
       'registration:approve',
       'registration:reject',
-      'registration:waitlist',
       'registration:export',
       'payment:configure',
       'attendance:checkin',
@@ -265,7 +285,6 @@ const ORGANIZER_EVENT_GRANTS = Object.freeze([
   'registration:read_participant_data',
   'registration:approve',
   'registration:reject',
-  'registration:waitlist',
   'registration:export',
   'payment:configure',
   'payment:read_assigned',
@@ -333,7 +352,6 @@ export const ASSIGNMENT_GRANTS = Object.freeze({
     'registration:read_participant_data',
     'registration:approve',
     'registration:reject',
-    'registration:waitlist',
     'registration:export',
   ],
 

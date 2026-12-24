@@ -65,14 +65,13 @@ export const submitPaymentSchema = z
     proofMediaId: z.string().uuid().optional(),
     note: z.string().trim().max(500).optional(),
     // Manual-payment flow: the participant sends payment details as a message
-    // (guided by the event's payment instructions). When present, a structured
-    // reference is optional and the backend records it as the submission note.
+    // (guided by the event's payment instructions), stored as the submission note.
+    // The transaction reference is still required: it is what detects reuse.
     paymentInfo: z.string().trim().min(3).max(2000).optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
-    if (data.paymentInfo) return;
-    if (!data.method) {
+    if (!data.method && !data.paymentInfo) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['method'],
@@ -83,7 +82,7 @@ export const submitPaymentSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['reference'],
-        message: 'Transaction reference is required',
+        message: 'Enter the transaction ID (TrxID) of your payment',
       });
     }
   });

@@ -159,10 +159,13 @@ Free/paid; fee in BDT; payment deadline; enabled methods (bKash, Nagad, Rocket, 
 
 `[CONFIRMED]` Triggered only when a registration transitions to `CONFIRMED`, inside the same transaction as the confirming action.
 
-1. Generate `token = base64url(crypto.randomBytes(32))` — 256-bit, unpredictable.
-2. Store `token_hash = sha256(token)` (unique). Return the **raw token once** to the owner only; never log it, never store it raw.
+1. The QR token is a deterministic HMAC-signed token bound to the ticket row
+   (`t1.<ticketId>.<issuedAtMs>.<hmac>`), identical in the app, web, and ticket
+   email. A random `token_hash` is stored as a legacy check-in backstop.
+2. The owner receives the fixed signed token; it never rotates on fetch and
+   contains no PII. Staff reissue creates a new ticket row → new fixed token.
 3. Ticket bound to `registration_id` + `event_id`, status `ACTIVE`.
-4. QR payload = the raw token (or opaque `/t/<token>` URL; still no PII).
+4. QR payload = the signed token (no PII).
 5. Revoke on: registration cancelled, event cancelled, organizer reissue. Reissue creates a new ticket and revokes the old.
 6. Never expose `token_hash` or another user's token.
 
@@ -171,11 +174,12 @@ Free/paid; fee in BDT; payment deadline; enabled methods (bKash, Nagad, Rocket, 
 `[CONFIRMED]` Endpoints (planned): `POST /api/v1/events/:eventId/attendance/check-in` (QR), `.../attendance/manual`.
 
 1. Authorize: caller is `scanner`/`organizer` assigned to **this event** (§15: staff on A cannot check in B).
-2. Hash the submitted token; resolve ticket; verify: exists, `event_id` matches path, ticket `ACTIVE`, registration `CONFIRMED`, check-in window open.
+2. Verify the signed token (HMAC + ticket id/issuedAt) or legacy token hash; resolve ticket; verify: exists, `event_id` matches path, ticket `ACTIVE`, registration `CONFIRMED`, check-in window open.
 3. Atomic one-shot claim — the concurrency guard:
    ```sql
    UPDATE tickets SET used_at = now(), used_by = $staff
-   WHERE token_hash = $hash AND used_at IS NULL AND event_id = $event
+   WHERE id = $ticketId AND issued_at = $issuedAt AND used_at IS NULL
+     AND status = 'ACTIVE' AND event_id = $event
    RETURNING id, registration_id;
    ```
    Zero rows → already used / invalid / wrong event → `409`/`404`.

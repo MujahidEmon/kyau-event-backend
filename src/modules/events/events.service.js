@@ -68,6 +68,12 @@ const PUBLIC_SELECT = {
       instructions: true,
     },
   },
+  certificateConfig: {
+    select: {
+      enabled: true,
+      title: true,
+    },
+  },
   createdAt: true,
   updatedAt: true,
   category: { select: { id: true, name: true, slug: true } },
@@ -111,7 +117,8 @@ async function uniqueSlug(prisma, title, ignoreId = null) {
 
 function toResponse(event, { admin = false, now = new Date() } = {}) {
   const base = admin ? event : stripAdminFields(event);
-  return { ...base, derivedState: deriveEventState(event, now) };
+  // There is no waiting list in this version, whatever an older row says.
+  return { ...base, allowWaitlist: false, derivedState: deriveEventState(event, now) };
 }
 
 /** Compare a patch value with the stored value without false positives. */
@@ -423,7 +430,7 @@ async function resolveUserAuthority(prisma, userId, departmentId) {
 /**
  * Determine the authority of the event's creator, which selects the approval
  * path on submit:
- *   SUPER_ADMIN → auto-approved
+ *   SUPER_ADMIN → auto-approved and published
  *   HOD         → HOD-created, goes straight to final Super-Admin approval
  *   FACULTY     → faculty-created, enters the HOD stage first
  */
@@ -431,10 +438,30 @@ async function resolveCreatorAuthority(prisma, event) {
   return resolveUserAuthority(prisma, event.createdById, event.departmentId);
 }
 
-function submitTargetForAuthority(authority) {
-  if (authority === 'SUPER_ADMIN') return 'APPROVED';
+/** Is there an active HOD who can act on this department's approval stage? */
+async function hasActiveHod(prisma, departmentId) {
+  if (!departmentId) return false;
+  const count = await prisma.userRole.count({
+    where: { departmentId, role: { name: 'DEPT_ADMIN' }, user: { status: 'ACTIVE' } },
+  });
+  return count > 0;
+}
+
+/**
+ * First approval stage for a submission or a critical edit. The HOD stage is
+ * skipped when nobody can act on it (no owning department, or no active HOD);
+ * otherwise the event would wait forever.
+ */
+async function approvalStageFor(prisma, authority, departmentId) {
   if (authority === 'HOD' || authority === 'ADMIN') return 'PENDING_SUPER_ADMIN_APPROVAL';
-  return 'PENDING_HOD_APPROVAL';
+  return (await hasActiveHod(prisma, departmentId))
+    ? 'PENDING_HOD_APPROVAL'
+    : 'PENDING_SUPER_ADMIN_APPROVAL';
+}
+
+async function submitTargetForAuthority(prisma, authority, departmentId) {
+  if (authority === 'SUPER_ADMIN') return 'PUBLISHED';
+  return approvalStageFor(prisma, authority, departmentId);
 }
 
 /** Approval-history metadata for a transition row. */
@@ -451,7 +478,9 @@ function approvalHistoryMeta(action) {
 /** Recipients who should be told an event awaits their approval. */
 async function resolveApproverRecipients(prisma, event, targetStatus) {
   const stage = targetStatus === 'PENDING_HOD_APPROVAL' ? 'HOD' : 'SUPER_ADMIN';
-  if (targetStatus === 'APPROVED') return { stage, userIds: [] };
+  if (targetStatus === 'APPROVED' || targetStatus === 'PUBLISHED') {
+    return { stage, userIds: [] };
+  }
 
   const roleName = stage === 'HOD' ? 'DEPT_ADMIN' : 'SUPER_ADMIN';
   const rows = await prisma.userRole.findMany({
@@ -574,15 +603,17 @@ export async function updateEvent(principal, id, input, { ip } = {}) {
     throw new ForbiddenError('University-owned events must be university-wide');
   }
 
-  // Once registrations exist, the fields that would invalidate them are locked
-  // (STATE-TRANSITIONS §1.5; overriding requires an explicit decision D-23).
+  // Once registrations exist, the event dates are locked because participants
+  // signed up for them. Capacity and the registration deadline may still change,
+  // but capacity can never drop below the seats already taken (checked below,
+  // under the row lock).
   // Only an actual value change counts — round-tripping unchanged form values
   // must remain editable.
-  const lockedFields = ['startAt', 'endAt', 'capacity', 'registrationCloseAt'];
+  const lockedFields = ['startAt', 'endAt'];
   const attemptsLocked = lockedFields.some((f) => fieldChanged(f, input[f], before[f]));
   if (attemptsLocked && before.registeredCount > 0) {
     throw new UnprocessableError(
-      'Cannot change dates or capacity once registrations exist',
+      'Cannot change the event dates once registrations exist',
       'event_locked_after_registrations',
     );
   }
@@ -616,18 +647,22 @@ export async function updateEvent(principal, id, input, { ip } = {}) {
   // A critical change after approval re-opens approval instead of silently
   // keeping an approved/published event whose substance changed. The editor's
   // authority decides the next approval stage (Super Admin edits stay live).
-  const changedCritical = CRITICAL_EVENT_FIELDS.filter((field) =>
+  const awaitingFinalApproval = before.status === 'PENDING_SUPER_ADMIN_APPROVAL';
+  const reviewedFields = awaitingFinalApproval
+    ? [...CRITICAL_EVENT_FIELDS, 'description']
+    : CRITICAL_EVENT_FIELDS;
+  const changedCritical = reviewedFields.filter((field) =>
     fieldChanged(field, input[field], before[field]),
   );
   const authority = await resolveUserAuthority(prisma, principal.userId, before.departmentId);
+  const reapprovalTarget = await approvalStageFor(prisma, authority, before.departmentId);
+  // An event waiting for final approval has already been read by the HOD, so a
+  // faculty edit there must go back to the HOD as well.
   const requiresReapproval =
     changedCritical.length > 0 &&
-    ['APPROVED', 'PUBLISHED'].includes(before.status) &&
-    authority !== 'SUPER_ADMIN';
-  const reapprovalTarget =
-    authority === 'HOD' || authority === 'ADMIN'
-      ? 'PENDING_SUPER_ADMIN_APPROVAL'
-      : 'PENDING_HOD_APPROVAL';
+    authority !== 'SUPER_ADMIN' &&
+    (['APPROVED', 'PUBLISHED'].includes(before.status) ||
+      (awaitingFinalApproval && reapprovalTarget === 'PENDING_HOD_APPROVAL'));
 
   if (requiresReapproval) {
     data.status = reapprovalTarget;
@@ -636,7 +671,20 @@ export async function updateEvent(principal, id, input, { ip } = {}) {
     if (before.status === 'PUBLISHED') data.publishedAt = null;
   }
 
-  return prisma.$transaction(async (tx) => {
+  const updated = await prisma.$transaction(async (tx) => {
+    // Registrations take the same lock, so the seat count cannot move meanwhile.
+    const [locked] = await tx.$queryRaw`
+      SELECT status::text AS status, registered_count FROM events WHERE id = ${id}::uuid FOR UPDATE
+    `;
+    if (!locked || locked.status !== before.status) {
+      throw new ConflictError('The event changed while you were editing; reload and try again', 'event_changed');
+    }
+    if (input.capacity !== undefined && input.capacity < locked.registered_count) {
+      throw new UnprocessableError(
+        `Capacity cannot be lower than the ${locked.registered_count} seats already taken`,
+        'capacity_below_registrations',
+      );
+    }
     const event = await tx.event.update({ where: { id }, data, select: ADMIN_SELECT });
 
     // If a critical edit re-opens approval, release the room until it is
@@ -691,6 +739,16 @@ export async function updateEvent(principal, id, input, { ip } = {}) {
     );
     return toResponse(event, { admin: true });
   });
+
+  // Tell the reviewers it is back with them (after commit, never blocking).
+  if (requiresReapproval) {
+    resolveApproverRecipients(prisma, before, reapprovalTarget)
+      .then(({ stage, userIds }) =>
+        notifyEventApprovalRequest(userIds, { eventId: id, eventTitle: updated.title, stage }),
+      )
+      .catch(() => {});
+  }
+  return updated;
 }
 
 /**
@@ -708,6 +766,25 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
 
     assertCanSee(principal, before, `event:${action}`);
 
+    // The HOD stage belongs to the department head, not to the global
+    // Super-Admin wildcard. A Super Admin may act here only when they also hold
+    // the department-scoped DEPT_ADMIN grant for this event's department.
+    if (action === 'hod_approve' || action === 'hod_reject') {
+      const deptGrants = principal.departmentPermissions?.get(before.departmentId);
+      const deptKey = action === 'hod_approve' ? 'event:hod_approve' : 'event:hod_reject';
+      const isDepartmentHod = Boolean(deptGrants && (deptGrants.has(deptKey) || deptGrants.has('*')));
+      // An event can be left at this stage after the department's HOD leaves. Only
+      // then may a Super Admin move it on.
+      const superAdminMayStandIn =
+        principal.isSuperAdmin && !isDepartmentHod && !(await hasActiveHod(tx, before.departmentId));
+      if (!isDepartmentHod && !superAdminMayStandIn) {
+        throw new ForbiddenError(
+          'Only the department HOD can act on the HOD approval stage',
+          'hod_stage_forbidden',
+        );
+      }
+    }
+
     if (!canTransition(action, before.status)) {
       throw new ConflictError(
         `Cannot ${action} an event in ${before.status} status`,
@@ -724,7 +801,18 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
       throw new UnprocessableError('Cannot complete an event that has not ended', 'event_not_ended');
     }
 
-    if (action === 'publish') {
+    // Submission target depends on the creator's authority; every other action
+    // has a fixed target in the transition table.
+    const authority =
+      action === 'submit' || APPROVAL_ACTIONS.includes(action)
+        ? await resolveCreatorAuthority(tx, before)
+        : null;
+    const to = action === 'submit' ? await submitTargetForAuthority(tx, authority, before.departmentId) : nextStatus(action);
+    const historyMeta = approvalHistoryMeta(action);
+
+    // Final approval publishes directly, so it must satisfy the same public
+    // readiness checks as an explicit publish.
+    if (action === 'publish' || to === 'PUBLISHED') {
       const hasFreeTextVenue = Boolean(before.venue);
       const hasManagedVenue = Boolean(before.venueId);
       if (!before.title || !before.description || (!hasFreeTextVenue && !hasManagedVenue)) {
@@ -735,22 +823,13 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
       }
     }
 
-    // Submission target depends on the creator's authority; every other action
-    // has a fixed target in the transition table.
-    const authority =
-      action === 'submit' || APPROVAL_ACTIONS.includes(action)
-        ? await resolveCreatorAuthority(tx, before)
-        : null;
-    const to = action === 'submit' ? submitTargetForAuthority(authority) : nextStatus(action);
-    const historyMeta = approvalHistoryMeta(action);
-
     const data = { status: to };
-    const autoApproved = action === 'approve' || (action === 'submit' && to === 'APPROVED');
+    const autoApproved = action === 'approve' || (action === 'submit' && to === 'PUBLISHED');
     if (autoApproved) {
       data.approvedById = principal.userId;
       data.approvedAt = new Date();
     }
-    if (action === 'publish') data.publishedAt = new Date();
+    if (to === 'PUBLISHED') data.publishedAt = new Date();
     if (action === 'cancel') data.registeredCount = 0;
 
     let cancelledRegistrations = [];
@@ -836,7 +915,7 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
         : [];
 
     const approval =
-      action === 'submit' && to !== 'APPROVED'
+      action === 'submit' && !['APPROVED', 'PUBLISHED'].includes(to)
         ? await resolveApproverRecipients(tx, before, to)
         : { stage: null, userIds: [] };
 
@@ -894,13 +973,14 @@ export async function updateRegistrationWindow(principal, id, input, { ip } = {}
   const openAt = input.registrationOpenAt ?? before.registrationOpenAt;
   const closeAt = input.registrationCloseAt;
 
+  // The deadline may be moved at any time; the opening time is history once
+  // somebody has registered.
   if (
     before.registeredCount > 0 &&
-    (new Date(openAt).getTime() !== new Date(before.registrationOpenAt).getTime() ||
-      new Date(closeAt).getTime() !== new Date(before.registrationCloseAt).getTime())
+    new Date(openAt).getTime() !== new Date(before.registrationOpenAt).getTime()
   ) {
     throw new UnprocessableError(
-      'Cannot change the registration window once registrations exist',
+      'Cannot change when registration opened once registrations exist',
       'event_locked_after_registrations',
     );
   }

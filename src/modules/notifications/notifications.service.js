@@ -137,13 +137,21 @@ export function notifyEventApprovalRequest(recipientIds, { eventId, eventTitle, 
 }
 
 export function notifyEventApprovalDecision(userId, { eventId, eventTitle, status, stage, reason }) {
+  const statusLabel =
+    status === 'PUBLISHED'
+      ? 'approved and published'
+      : status === 'APPROVED'
+        ? 'approved'
+        : status === 'REJECTED'
+          ? 'rejected'
+          : status;
   return notifyOne(
     userId,
     NOTIFICATION_TYPES.EVENT_APPROVAL_DECISION,
     'Event approval update',
     reason
-      ? `"${eventTitle}" is now ${status} at the ${stage} stage. Reason: ${reason}`
-      : `"${eventTitle}" is now ${status} at the ${stage} stage.`,
+      ? `"${eventTitle}" is now ${statusLabel} at the ${stage} stage. Reason: ${reason}`
+      : `"${eventTitle}" is now ${statusLabel} at the ${stage} stage.`,
     { eventId, status, stage },
   );
 }

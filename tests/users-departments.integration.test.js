@@ -117,10 +117,19 @@ suite('Users & departments integration (real DB)', () => {
 
   it('PATCH /users/me updates email, can clear phone, and rejects duplicate email', async () => {
     const token = await helpers.token(ids.student1);
+    for (const currentPassword of [undefined, 'WrongPass123']) {
+      const refused = await request(app)
+        .patch('/api/v1/users/me')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ email: 'ud-student1-new@kyau.edu.bd', currentPassword });
+      expect(refused.status).toBe(400);
+      expect(refused.body.errors[0].field).toBe('currentPassword');
+    }
+
     const updated = await request(app)
       .patch('/api/v1/users/me')
       .set('Authorization', `Bearer ${token}`)
-      .send({ email: 'UD-Student1-New@kyau.edu.bd', phone: null });
+      .send({ email: 'UD-Student1-New@kyau.edu.bd', phone: null, currentPassword: 'TestPass123' });
     expect(updated.status).toBe(200);
     expect(updated.body.data.email).toBe('ud-student1-new@kyau.edu.bd');
     expect(updated.body.data.phone).toBeNull();
@@ -128,7 +137,7 @@ suite('Users & departments integration (real DB)', () => {
     const duplicate = await request(app)
       .patch('/api/v1/users/me')
       .set('Authorization', `Bearer ${token}`)
-      .send({ email: EMAILS.student2 });
+      .send({ email: EMAILS.student2, currentPassword: 'TestPass123' });
     expect(duplicate.status).toBe(409);
     expect(duplicate.body.code).toBe('email_in_use');
 
@@ -136,7 +145,7 @@ suite('Users & departments integration (real DB)', () => {
     const restored = await request(app)
       .patch('/api/v1/users/me')
       .set('Authorization', `Bearer ${token}`)
-      .send({ email: EMAILS.student1 });
+      .send({ email: EMAILS.student1, currentPassword: 'TestPass123' });
     expect(restored.status).toBe(200);
     expect(restored.body.data.email).toBe(EMAILS.student1);
   });

@@ -1,6 +1,5 @@
 import express from 'express';
 import helmet from 'helmet';
-import { createHash } from 'node:crypto';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import pinoHttp from 'pino-http';
@@ -10,12 +9,19 @@ import { logger } from './config/logger.js';
 import { apiRouter } from './routes/index.js';
 import { notFoundHandler, errorHandler } from './middlewares/error-handler.js';
 import { requestId } from './middlewares/request-id.js';
+import { getRateLimitStore } from './config/rate-limit-store.js';
+import { verifyAccessToken } from './modules/auth/token.service.js';
 import { success } from './utils/response.js';
 import { mountApiDocs } from './docs/swagger.js';
 
 export function createApp() {
   const app = express();
   app.disable('x-powered-by');
+
+  // Without this, every request behind the host's proxy appears to come from the
+  // proxy's address, so all users share one rate-limit bucket and audit logs
+  // record the wrong IP.
+  app.set('trust proxy', env.trustProxy);
 
   app.use(helmet());
 
@@ -60,12 +66,17 @@ export function createApp() {
 
   // A student dashboard or mobile client makes multiple API calls per screen.
   // A 100/15min global budget exhausts after a few navigations. Keep a sane
-  // floor, and key authenticated traffic per bearer token so users behind the
-  // same campus NAT do not share one bucket.
+  // floor, and key signed-in traffic per user so people behind the same campus
+  // NAT do not share one bucket. Only a token with a valid signature counts;
+  // otherwise made-up tokens would each get a fresh allowance.
   const globalKeyGenerator = (req) => {
     const header = req.headers.authorization;
     if (typeof header === 'string' && header.startsWith('Bearer ')) {
-      return `user:${createHash('sha256').update(header.slice(7)).digest('hex').slice(0, 24)}`;
+      try {
+        return `user:${verifyAccessToken(header.slice(7)).sub}`;
+      } catch {
+        return req.ip;
+      }
     }
     return req.ip;
   };
@@ -77,6 +88,8 @@ export function createApp() {
       standardHeaders: 'draft-7',
       legacyHeaders: false,
       keyGenerator: globalKeyGenerator,
+      store: getRateLimitStore('rl:global'),
+      passOnStoreError: true,
       skip: isProbeOrDocs,
       handler: (req, res) => {
         res.status(429).json({

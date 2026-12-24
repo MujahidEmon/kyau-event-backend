@@ -1,7 +1,4 @@
 import { createElement as h } from 'react';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   Document,
   Page,
@@ -12,9 +9,8 @@ import {
   renderToBuffer,
 } from '@react-pdf/renderer';
 import QRCode from 'qrcode';
-import { env } from '../../config/env.js';
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+import { certificateVerifyUrl } from '../../utils/certificate-url.js';
+import { loadLogo, prepareBanglaFont, scriptRuns } from '../../utils/pdf-text.js';
 
 const styles = StyleSheet.create({
   page: { padding: 24, backgroundColor: '#ffffff', fontFamily: 'Helvetica' },
@@ -97,23 +93,6 @@ const styles = StyleSheet.create({
   verifyCode: { fontSize: 6.5, color: '#94a3b8', marginTop: 2 },
 });
 
-function loadLogoDataUri() {
-  const candidates = [
-    env.CERTIFICATE_LOGO_PATH,
-    path.join(ROOT, 'KYAU Logo.png'),
-  ].filter(Boolean);
-
-  for (const candidate of candidates) {
-    try {
-      const bytes = readFileSync(candidate);
-      return `data:image/png;base64,${bytes.toString('base64')}`;
-    } catch {
-      // Try the next candidate; a missing logo is not fatal.
-    }
-  }
-  return null;
-}
-
 function formatIssued(value) {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return '';
@@ -121,10 +100,7 @@ function formatIssued(value) {
 }
 
 async function buildQrDataUri(verificationCode) {
-  const base = env.CERTIFICATE_VERIFY_BASE_URL || env.PUBLIC_APP_URL;
-  const payload = base
-    ? `${base.replace(/\/$/, '')}/api/v1/certificates/verify/${verificationCode}`
-    : verificationCode;
+  const payload = certificateVerifyUrl(verificationCode) ?? verificationCode;
   const buffer = await QRCode.toBuffer(payload, { type: 'png', width: 240, margin: 1 });
   return `data:image/png;base64,${buffer.toString('base64')}`;
 }
@@ -144,7 +120,8 @@ async function buildQrDataUri(verificationCode) {
  * @returns {Promise<Buffer>}
  */
 export async function renderCertificatePdf(cert) {
-  const logo = loadLogoDataUri();
+  const logoBytes = loadLogo();
+  const logo = logoBytes ? `data:image/png;base64,${logoBytes.toString('base64')}` : null;
   const qr = await buildQrDataUri(cert.verificationCode);
   const body = cert.body || 'in recognition of active participation and successful completion of the programme.';
 
@@ -160,6 +137,7 @@ export async function renderCertificatePdf(cert) {
     ),
   );
 
+  await prepareBanglaFont();
   const document = h(
     Document,
     { title: cert.certificateNumber, author: 'Khwaja Yunus Ali University' },
@@ -171,17 +149,17 @@ export async function renderCertificatePdf(cert) {
         { style: styles.frame },
         h(View, { style: styles.innerRule }),
         header,
-        h(Text, { style: styles.title }, cert.title || 'Certificate of Participation'),
+        h(Text, { style: styles.title }, scriptRuns(cert.title || 'Certificate of Participation', { bold: true })),
         h(Text, { style: styles.intro }, 'This is to certify that'),
-        h(Text, { style: styles.recipient }, cert.recipientName || 'Participant'),
+        h(Text, { style: styles.recipient }, scriptRuns(cert.recipientName || 'Participant', { bold: true })),
         h(View, { style: styles.recipientRule }),
         h(
           Text,
           { style: styles.eventLabel },
           `${cert.participationType || 'has successfully participated in'}`,
         ),
-        h(Text, { style: styles.eventTitle }, cert.eventTitle || 'Event'),
-        h(Text, { style: styles.body }, body),
+        h(Text, { style: styles.eventTitle }, scriptRuns(cert.eventTitle || 'Event', { bold: true })),
+        h(Text, { style: styles.body }, scriptRuns(body)),
         h(
           View,
           { style: styles.footer },

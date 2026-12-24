@@ -13,7 +13,23 @@ export const ALLOWED_MIME_TYPES = Object.freeze([
   'application/pdf',
 ]);
 
+/** MIME type according to the file's own signature bytes, or null. */
+export function detectFileType(buffer) {
+  if (!buffer?.length) return null;
+  if (buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return 'image/jpeg';
+  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (buffer.toString('latin1', 0, 4) === 'RIFF' && buffer.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  // PDF readers accept a little leading data before the header.
+  if (buffer.subarray(0, 1024).includes('%PDF-')) return 'application/pdf';
+  return null;
+}
+
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
+
+/** Longest side, in pixels, of a profile photo. It is only ever shown small. */
+export const PROFILE_PHOTO_EDGE = 512;
+// Files this small are already quick to load, so they are sent as stored.
+const SMALL_ENOUGH_BYTES = 200 * 1024;
 
 /**
  * Validate a file before storage. Rejects on MIME type, extension, and size.
@@ -79,9 +95,18 @@ export async function storePrivate(ownerUserId, purpose, buffer, { mimetype, ori
       const stream = cloudinary.uploader.upload_stream(
         {
           folder: `kyau-events/${purpose.toLowerCase()}/${ownerUserId}`,
-          resource_type: 'auto',
           type: 'private',
           access_mode: 'authenticated',
+          ...(purpose === 'PROFILE_PHOTO'
+            ? {
+                resource_type: 'image',
+                // Turn the photo upright first: shrinking drops its rotation tag.
+                transformation: [
+                  { angle: 'exif' },
+                  { width: PROFILE_PHOTO_EDGE, height: PROFILE_PHOTO_EDGE, crop: 'limit' },
+                ],
+              }
+            : { resource_type: 'auto' }),
         },
         (error, result) => (error ? reject(error) : resolve(result)),
       );
@@ -134,8 +159,11 @@ export function contentTypeForFormat(format) {
  * Read a privately stored file through the server (never a public URL).
  * Development files live in the local temp fallback; production files are
  * fetched through a signed Cloudinary private-download URL.
+ *
+ * `maxEdge` asks for an image scaled down to that many pixels. If the smaller
+ * version is not available, the stored file is returned instead.
  */
-export async function readPrivate(asset) {
+export async function readPrivate(asset, { maxEdge } = {}) {
   const contentType = contentTypeForFormat(asset.format);
   const publicId = String(asset.cloudinaryPublicId ?? '');
 
@@ -158,6 +186,23 @@ export async function readPrivate(asset) {
     throw new Error('Private file storage is not configured');
   }
   const cloudinary = await getCloudinary();
+  if (maxEdge && asset.resourceType === 'image' && !(asset.bytes <= SMALL_ENOUGH_BYTES)) {
+    const smallUrl = cloudinary.url(publicId, {
+      resource_type: 'image',
+      type: 'private',
+      format: asset.format || undefined,
+      secure: true,
+      sign_url: true,
+      transformation: [{ width: maxEdge, height: maxEdge, crop: 'limit' }],
+    });
+    const small = await fetch(smallUrl).catch(() => null);
+    if (small?.ok) {
+      return {
+        buffer: Buffer.from(await small.arrayBuffer()),
+        contentType: small.headers.get('content-type') || contentType,
+      };
+    }
+  }
   const url = cloudinary.utils.private_download_url(publicId, asset.format || '', {
     resource_type: asset.resourceType || 'image',
     type: 'private',

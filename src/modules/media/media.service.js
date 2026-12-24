@@ -1,8 +1,9 @@
 import { getPrisma } from '../../config/prisma.js';
 import { ForbiddenError, NotFoundError } from '../../utils/app-error.js';
-import { storePrivate, readPrivate } from './media.provider.js';
+import { can } from '../access-control/access-control.service.js';
+import { PROFILE_PHOTO_EDGE, detectFileType, storePrivate, readPrivate } from './media.provider.js';
 
-const VALID_PURPOSES = ['EVENT_COVER', 'PAYMENT_PROOF', 'REGISTRATION_DOCUMENT', 'SPEAKER_PHOTO', 'OTHER'];
+const VALID_PURPOSES = ['EVENT_COVER', 'PAYMENT_PROOF', 'REGISTRATION_DOCUMENT', 'SPEAKER_PHOTO', 'PROFILE_PHOTO', 'OTHER'];
 
 /**
  * Store an uploaded file privately and record a media asset owned by the caller.
@@ -12,6 +13,27 @@ export async function uploadMedia(userId, file, { purpose }) {
     const err = new Error('Invalid purpose');
     err.validationErrors = [
       { field: 'purpose', code: 'invalid_purpose', message: `Purpose must be one of: ${VALID_PURPOSES.join(', ')}` },
+    ];
+    throw err;
+  }
+
+  if (purpose === 'PROFILE_PHOTO' && !['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+    const err = new Error('Invalid profile picture');
+    err.validationErrors = [
+      { field: 'file', code: 'unsupported_file_type', message: 'Profile picture must be a JPEG, PNG or WebP image' },
+    ];
+    throw err;
+  }
+
+  // The browser-supplied type and file name can say anything; check the bytes.
+  if (detectFileType(file.buffer) !== file.mimetype) {
+    const err = new Error('File content does not match its type');
+    err.validationErrors = [
+      {
+        field: 'file',
+        code: 'invalid_file_content',
+        message: 'The file is damaged or is not really a JPEG, PNG, WebP or PDF',
+      },
     ];
     throw err;
   }
@@ -81,21 +103,41 @@ export async function getOwnedMediaForPurpose(userId, id, purpose) {
   return asset;
 }
 
+async function canReviewDocument(prisma, principal, mediaId) {
+  const links = await prisma.registrationDocument.findMany({
+    where: { mediaId },
+    select: { registration: { select: { eventId: true, event: { select: { departmentId: true } } } } },
+  });
+  return links.some(({ registration }) =>
+    can(principal, 'registration:read_participant_data', {
+      eventId: registration.eventId,
+      departmentId: registration.event.departmentId,
+    }),
+  );
+}
+
 /**
  * Read the bytes of a private media file for inline preview.
  *
- * The owner may always read their own file. EVENT_COVER images are also
- * readable by authenticated staff so event covers can be previewed. Payment
- * proofs and registration documents stay owner-only through this route.
+ * The owner may always read their own file. Event covers are readable by any
+ * signed-in user. A registration document is also readable by staff who may read
+ * participant data for the event it was submitted to. Payment proofs stay
+ * owner-only here; verifiers use the payments module.
  */
-export async function getMediaContent(userId, id) {
+export async function getMediaContent(principal, id) {
   const prisma = getPrisma();
   const asset = await prisma.mediaAsset.findUnique({ where: { id } });
   if (!asset) throw new NotFoundError('Media not found');
-  const allowed = asset.ownerUserId === userId || asset.purpose === 'EVENT_COVER';
+  const allowed =
+    asset.ownerUserId === principal.userId ||
+    asset.purpose === 'EVENT_COVER' ||
+    (asset.purpose === 'REGISTRATION_DOCUMENT' && (await canReviewDocument(prisma, principal, id)));
   if (!allowed) throw new ForbiddenError('You do not have access to this file');
   try {
-    return await readPrivate(asset);
+    return await readPrivate(
+      asset,
+      asset.purpose === 'PROFILE_PHOTO' ? { maxEdge: PROFILE_PHOTO_EDGE } : {},
+    );
   } catch {
     throw new NotFoundError('Media file not found');
   }

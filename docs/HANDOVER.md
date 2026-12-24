@@ -459,8 +459,8 @@ says so via `X-Export-Truncated`.
 | Venues & allocation | Manual venue catalogue (Super Admin); Head-of-Department request → Super-Admin approval; overlap-proof bookings via a PostgreSQL exclusion constraint; rooms render as `booked` in both clients; publish blocked until the room is approved |
 | Registrations | self-registration, custom forms, eligibility, capacity (transactional), duplicates, review, cancel, history |
 | Payments | per-event config, method accounts, submission with proof, duplicate-reference enforcement (global unique index) |
-| Payment review | verify / reject / request resubmission / notes, assigned-verifier only, confirmation cascade, refund records |
-| Tickets | 256-bit opaque token, hash at rest, auto-issue on confirmation, owner view, staff reissue, revocation |
+| Payment review | verify / reject / request resubmission / notes, assigned-verifier only, confirmation cascade, refund records; verify supports `approvePending` and event-scoped bulk verify (`POST /events/{eventId}/payment-submissions/bulk-verify`, up to 500 per call) |
+| Tickets | fixed HMAC-signed QR token shared by app, web, and email; legacy hash backstop; auto-issue on confirmation; owner view; staff reissue; revocation |
 | Attendance | QR check-in (atomic), manual fallback, corrections, event-scoped staff |
 | Committees | committees, members, leads, tasks, least-privilege field control |
 | Tours | destination, itinerary, consent flag, single supervisor, groups/vehicles — reusing event registration/payment |

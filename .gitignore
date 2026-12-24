@@ -39,3 +39,6 @@ Thumbs.db
 # Tool caches
 .eslintcache
 .vitest/
+
+# Real people and their first passwords (scripts/seed-people.mjs)
+prisma/seed-data/

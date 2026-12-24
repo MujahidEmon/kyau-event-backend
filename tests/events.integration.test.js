@@ -150,7 +150,7 @@ suite('Events integration (real DB)', () => {
     expect(res.status).toBe(404);
   });
 
-  it('full lifecycle as dept admin: draft → submit → approve(super) → publish → complete → archive', async () => {
+  it('full lifecycle as dept admin: draft → submit → approve & publish(super) → complete → archive', async () => {
     const created = await createEventAs(ids.organizer1);
     const id = created.body.data.id;
 
@@ -170,16 +170,17 @@ suite('Events integration (real DB)', () => {
     expect(hodApprove.status).toBe(200);
     expect(hodApprove.body.data.status).toBe('PENDING_SUPER_ADMIN_APPROVAL');
 
-    // Super Admin final approval.
+    // Super Admin final approval publishes immediately.
     const approve = await act(ids.superAdmin, id, 'approve', { note: 'ok' });
     expect(approve.status).toBe(200);
-    expect(approve.body.data.status).toBe('APPROVED');
+    expect(approve.body.data.status).toBe('PUBLISHED');
     expect(approve.body.data.approvedById).toBe(ids.superAdmin);
+    expect(approve.body.data.publishedAt).toBeTruthy();
 
-    const publish = await act(ids.deptAdmin1, id, 'publish');
-    expect(publish.status).toBe(200);
-    expect(publish.body.data.status).toBe('PUBLISHED');
-    expect(publish.body.data.publishedAt).toBeTruthy();
+    // No separate publish step is required (or allowed) after approval.
+    const publishAfter = await act(ids.deptAdmin1, id, 'publish');
+    expect(publishAfter.status).toBe(409);
+    expect(publishAfter.body.code).toBe('invalid_transition');
 
     // complete before end time is rejected
     const earlyComplete = await act(ids.deptAdmin1, id, 'complete');
@@ -192,7 +193,6 @@ suite('Events integration (real DB)', () => {
       'DRAFT',
       'PENDING_HOD_APPROVAL',
       'PENDING_SUPER_ADMIN_APPROVAL',
-      'APPROVED',
       'PUBLISHED',
     ]);
   });
@@ -260,7 +260,6 @@ suite('Events integration (real DB)', () => {
     const id = created.body.data.id;
     await act(ids.deptAdmin1, id, 'submit');
     await act(ids.superAdmin, id, 'approve', {});
-    await act(ids.deptAdmin1, id, 'publish');
 
     const res = await request(app).get(`/api/v1/events/${id}`);
     expect(res.status).toBe(200);
@@ -308,7 +307,6 @@ suite('Events integration (real DB)', () => {
 
     await act(ids.deptAdmin1, id, 'submit');
     await act(ids.superAdmin, id, 'approve', {});
-    await act(ids.deptAdmin1, id, 'publish');
 
     const ok = await request(app)
       .patch(`/api/v1/events/${id}/registration-window`)
@@ -322,14 +320,13 @@ suite('Events integration (real DB)', () => {
     const id = created.body.data.id;
     await act(ids.deptAdmin1, id, 'submit');
     await act(ids.superAdmin, id, 'approve', {});
-    await act(ids.deptAdmin1, id, 'publish');
 
     const token = await helpers.token(ids.deptAdmin1);
     const res = await request(app)
       .get(`/api/v1/events/${id}/status-history`)
       .set('Authorization', `Bearer ${token}`);
     expect(res.status).toBe(200);
-    expect(res.body.data.length).toBe(4);
+    expect(res.body.data.length).toBe(3);
     expect(res.body.meta).toMatchObject({ page: 1 });
   });
 
@@ -345,19 +342,33 @@ suite('Events integration (real DB)', () => {
     }
   });
 
-  it('locks dates/capacity once registrations exist', async () => {
+  it('locks event dates, but not capacity or the deadline, once registrations exist', async () => {
     const created = await createEventAs(ids.deptAdmin1);
     const id = created.body.data.id;
     // Simulate an existing registration by bumping the counter.
-    await prisma.event.update({ where: { id }, data: { registeredCount: 1 } });
+    await prisma.event.update({ where: { id }, data: { registeredCount: 3 } });
 
     const token = await helpers.token(ids.deptAdmin1);
     const res = await request(app)
       .patch(`/api/v1/events/${id}`)
       .set('Authorization', `Bearer ${token}`)
-      .send({ capacity: 500 });
+      .send({ startAt: new Date(Date.now() + 40 * 864e5).toISOString(), endAt: new Date(Date.now() + 41 * 864e5).toISOString() });
     expect(res.status).toBe(422);
     expect(res.body.code).toBe('event_locked_after_registrations');
+
+    const raise = await request(app)
+      .patch(`/api/v1/events/${id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ capacity: 500 });
+    expect(raise.status).toBe(200);
+    expect(raise.body.data.capacity).toBe(500);
+
+    const tooLow = await request(app)
+      .patch(`/api/v1/events/${id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ capacity: 2 });
+    expect(tooLow.status).toBe(422);
+    expect(tooLow.body.code).toBe('capacity_below_registrations');
   });
 
   it('lists the six approved categories publicly and rejects a banned create', async () => {

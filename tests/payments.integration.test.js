@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { PNG_BYTES } from './helpers/files.js';
 
 const dbUrl = process.env.TEST_DATABASE_URL || '';
 const suite = dbUrl ? describe : describe.skip;
@@ -173,7 +174,7 @@ suite('Payments integration (real DB)', () => {
     expect(reg.body.data.paymentStatus).toBe('UNPAID');
 
     const token = await helpers.token(ids.payer);
-    const upload = await uploadProof(token, { buffer: Buffer.from('fake-png-bytes'), filename: 'proof.png', contentType: 'image/png' });
+    const upload = await uploadProof(token, { buffer: PNG_BYTES, filename: 'proof.png', contentType: 'image/png' });
     expect(upload.status).toBe(201);
     expect(upload.body.data.purpose).toBe('PAYMENT_PROOF');
     expect(upload.body.data.isPrivate).toBe(true);
@@ -228,7 +229,7 @@ suite('Payments integration (real DB)', () => {
     const { event } = await makePaidEvent();
     const reg = await registerAndGet(ids.payer, event.id);
     const token = await helpers.token(ids.payer);
-    const upload = await uploadProof(token, { buffer: Buffer.from('x'), filename: 'p.png', contentType: 'image/png' });
+    const upload = await uploadProof(token, { buffer: PNG_BYTES, filename: 'p.png', contentType: 'image/png' });
 
     const res = await request(app)
       .post(`/api/v1/registrations/${reg.body.data.id}/payments`)
@@ -266,7 +267,7 @@ suite('Payments integration (real DB)', () => {
     const { event } = await makePaidEvent();
     const regA = await registerAndGet(ids.payer, event.id);
     const token = await helpers.token(ids.payer);
-    const upload = await uploadProof(token, { buffer: Buffer.from('x'), filename: 'p.png', contentType: 'image/png' });
+    const upload = await uploadProof(token, { buffer: PNG_BYTES, filename: 'p.png', contentType: 'image/png' });
 
     const first = await request(app)
       .post(`/api/v1/registrations/${regA.body.data.id}/payments`)
@@ -277,7 +278,7 @@ suite('Payments integration (real DB)', () => {
     // Same reference, same event, different participant.
     const regB = await registerAndGet(ids.other, event.id);
     const otherToken = await helpers.token(ids.other);
-    const upload2 = await uploadProof(otherToken, { buffer: Buffer.from('y'), filename: 'p.png', contentType: 'image/png' });
+    const upload2 = await uploadProof(otherToken, { buffer: PNG_BYTES, filename: 'p.png', contentType: 'image/png' });
     const dup = await request(app)
       .post(`/api/v1/registrations/${regB.body.data.id}/payments`)
       .set('Authorization', `Bearer ${otherToken}`)
@@ -308,7 +309,7 @@ suite('Payments integration (real DB)', () => {
     const { event } = await makePaidEvent();
     const reg = await registerAndGet(ids.payer, event.id);
     const token = await helpers.token(ids.payer);
-    const up = await uploadProof(token, { buffer: Buffer.from('x'), filename: 'p.png', contentType: 'image/png' });
+    const up = await uploadProof(token, { buffer: PNG_BYTES, filename: 'p.png', contentType: 'image/png' });
 
     const first = await request(app)
       .post(`/api/v1/registrations/${reg.body.data.id}/payments`)
@@ -372,7 +373,7 @@ suite('Payments integration (real DB)', () => {
     const { event } = await makePaidEvent();
     const reg = await registerAndGet(ids.payer, event.id);
     const token = await helpers.token(ids.payer);
-    const up = await uploadProof(token, { buffer: Buffer.from('x'), filename: 'p.png', contentType: 'image/png' });
+    const up = await uploadProof(token, { buffer: PNG_BYTES, filename: 'p.png', contentType: 'image/png' });
     const sub = await request(app)
       .post(`/api/v1/registrations/${reg.body.data.id}/payments`)
       .set('Authorization', `Bearer ${token}`)
@@ -393,7 +394,7 @@ suite('Payments integration (real DB)', () => {
     const { event } = await makePaidEvent();
     const reg = await registerAndGet(ids.payer, event.id);
     const token = await helpers.token(ids.payer);
-    const up = await uploadProof(token, { buffer: Buffer.from('x'), filename: 'p.png', contentType: 'image/png' });
+    const up = await uploadProof(token, { buffer: PNG_BYTES, filename: 'p.png', contentType: 'image/png' });
     const res = await request(app)
       .post(`/api/v1/registrations/${reg.body.data.id}/payments`)
       .set('Authorization', `Bearer ${token}`)

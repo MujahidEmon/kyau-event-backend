@@ -220,7 +220,7 @@ suite('Audit fixes (real DB)', () => {
 
     const assignment = await request(app)
       .post(`/api/v1/events/${ids.event}/assignments`)
-      .set(auth(ids.tokens.super))
+      .set(auth(ids.tokens.hod1))
       .send({ userId: ids.faculty, assignmentType: 'PAYMENT_VERIFIER' });
     expect(assignment.status).toBe(201);
 

@@ -285,9 +285,23 @@ suite('New feature integration (real DB)', () => {
 
       const reg = await registerAs(ids.s1, event.id);
       const staff = await helpers.token(ids.deptAdmin);
+      const regId = reg.body.data.id ?? (await prisma.registration.findFirst({
+        where: { eventId: event.id, userId: ids.s1 },
+        select: { id: true },
+      }))?.id;
+      expect(regId).toBeTruthy();
+      await prisma.attendanceRecord.create({
+        data: {
+          registrationId: regId,
+          eventId: event.id,
+          method: 'MANUAL',
+          checkedInById: ids.deptAdmin,
+          checkedInAt: new Date(),
+        },
+      });
 
       const issue = await request(app)
-        .post(`/api/v1/registrations/${reg.body.data.id}/certificate`)
+        .post(`/api/v1/registrations/${regId}/certificate`)
         .set('Authorization', `Bearer ${staff}`);
       expect(issue.status).toBe(201);
       expect(issue.body.data.certificateNumber).toMatch(/^KYAU-/);
@@ -295,18 +309,18 @@ suite('New feature integration (real DB)', () => {
 
       // Duplicate issue blocked.
       const dup = await request(app)
-        .post(`/api/v1/registrations/${reg.body.data.id}/certificate`)
+        .post(`/api/v1/registrations/${regId}/certificate`)
         .set('Authorization', `Bearer ${staff}`);
       expect(dup.status).toBe(409);
       expect(dup.body.code).toBe('certificate_already_issued');
 
       // Owner can read it; another student gets 404.
       const owner = await helpers.token(ids.s1);
-      const mine = await request(app).get(`/api/v1/registrations/${reg.body.data.id}/certificate`).set('Authorization', `Bearer ${owner}`);
+      const mine = await request(app).get(`/api/v1/registrations/${regId}/certificate`).set('Authorization', `Bearer ${owner}`);
       expect(mine.status).toBe(200);
 
       const other = await helpers.token(ids.s2);
-      const notMine = await request(app).get(`/api/v1/registrations/${reg.body.data.id}/certificate`).set('Authorization', `Bearer ${other}`);
+      const notMine = await request(app).get(`/api/v1/registrations/${regId}/certificate`).set('Authorization', `Bearer ${other}`);
       expect(notMine.status).toBe(404);
 
       // Public verification needs no auth.
@@ -368,86 +382,46 @@ suite('New feature integration (real DB)', () => {
     });
   });
 
-  describe('waiting list', () => {
-    it('creates a WAITLISTED entry at capacity without consuming a slot', async () => {
+  describe('no waiting list or self-cancellation in this version', () => {
+    it('refuses registration for a full event, even if an old row allows a waitlist', async () => {
       const event = await makeEvent({ capacity: 1, allowWaitlist: true });
-      const first = await registerAs(ids.s1, event.id);
-      expect(first.status).toBe(201);
-      expect(first.body.data.status).toBe('CONFIRMED');
-
+      expect((await registerAs(ids.s1, event.id)).status).toBe(201);
       const second = await registerAs(ids.s2, event.id);
-      expect(second.status).toBe(201);
-      expect(second.body.data.status).toBe('WAITLISTED');
+      expect(second.status).toBe(409);
+      expect(second.body.code).toBe('capacity_exceeded');
 
-      const row = await prisma.event.findUnique({ where: { id: event.id } });
-      expect(row.registeredCount).toBe(1);
-
-      // Cannot approve a waitlisted entry while the event is full.
-      const staff = await helpers.token(ids.deptAdmin);
-      const approve = await request(app)
-        .post(`/api/v1/registrations/${second.body.data.id}/approve`)
-        .set('Authorization', `Bearer ${staff}`);
-      expect(approve.status).toBe(409);
-      expect(approve.body.code).toBe('capacity_exceeded');
-
-      // Free a slot, then the waitlisted entry can be confirmed.
-      const s1Token = await helpers.token(ids.s1);
-      const cancel = await request(app)
-        .post(`/api/v1/registrations/${first.body.data.id}/cancel`)
-        .set('Authorization', `Bearer ${s1Token}`)
-        .send({});
-      expect(cancel.status).toBe(200);
-
-      const approve2 = await request(app)
-        .post(`/api/v1/registrations/${second.body.data.id}/approve`)
-        .set('Authorization', `Bearer ${staff}`);
-      expect(approve2.status).toBe(200);
-      expect(approve2.body.data.status).toBe('CONFIRMED');
-
-      const row2 = await prisma.event.findUnique({ where: { id: event.id } });
-      expect(row2.registeredCount).toBe(1);
+      const detail = await request(app).get(`/api/v1/events/${event.id}`);
+      expect(detail.body.data.allowWaitlist).toBe(false);
     });
 
-    it('staff can move a PENDING registration to the waitlist, releasing capacity', async () => {
-      const event = await makeEvent({ capacity: 5, requiresApproval: true, allowWaitlist: true });
+    it('has no waitlist or cancel route', async () => {
+      const event = await makeEvent();
       const reg = await registerAs(ids.s1, event.id);
-      expect(reg.body.data.status).toBe('PENDING');
-
+      const own = await helpers.token(ids.s1);
       const staff = await helpers.token(ids.deptAdmin);
-      const waitlist = await request(app)
-        .post(`/api/v1/registrations/${reg.body.data.id}/waitlist`)
-        .set('Authorization', `Bearer ${staff}`);
-      expect(waitlist.status).toBe(200);
-      expect(waitlist.body.data.status).toBe('WAITLISTED');
-
-      const afterWaitlist = await prisma.event.findUnique({ where: { id: event.id } });
-      expect(afterWaitlist.registeredCount).toBe(0);
-
-      const approve = await request(app)
-        .post(`/api/v1/registrations/${reg.body.data.id}/approve`)
-        .set('Authorization', `Bearer ${staff}`);
-      expect(approve.status).toBe(200);
-      expect(approve.body.data.status).toBe('CONFIRMED');
-
-      const afterApprove = await prisma.event.findUnique({ where: { id: event.id } });
-      expect(afterApprove.registeredCount).toBe(1);
+      for (const [action, token] of [['cancel', own], ['waitlist', staff]]) {
+        const res = await request(app)
+          .post(`/api/v1/registrations/${reg.body.data.id}/${action}`)
+          .set('Authorization', `Bearer ${token}`)
+          .send({});
+        expect(res.status).toBe(404);
+      }
     });
 
-    it('rejecting a waitlisted entry does not decrement capacity below reality', async () => {
-      const event = await makeEvent({ capacity: 1, allowWaitlist: true });
-      await registerAs(ids.s1, event.id);
-      const waiting = await registerAs(ids.s2, event.id);
-      expect(waiting.body.data.status).toBe('WAITLISTED');
-
+    it('staff can still settle WAITLISTED rows left by an earlier version', async () => {
+      const event = await makeEvent({ capacity: 1 });
+      const mk = (userId) =>
+        prisma.registration.create({ data: { eventId: event.id, userId, status: 'WAITLISTED', paymentStatus: 'WAIVED', registeredAt: new Date() } });
+      const [a, b] = [await mk(ids.s1), await mk(ids.s2)];
       const staff = await helpers.token(ids.deptAdmin);
-      const reject = await request(app)
-        .post(`/api/v1/registrations/${waiting.body.data.id}/reject`)
-        .set('Authorization', `Bearer ${staff}`)
-        .send({ reason: 'Not needed' });
-      expect(reject.status).toBe(200);
+      const act = (id, action, body = {}) =>
+        request(app).post(`/api/v1/registrations/${id}/${action}`).set('Authorization', `Bearer ${staff}`).send(body);
 
-      const row = await prisma.event.findUnique({ where: { id: event.id } });
-      expect(row.registeredCount).toBe(1);
+      expect((await act(a.id, 'approve')).status).toBe(200);
+      const full = await act(b.id, 'approve');
+      expect(full.body.code).toBe('capacity_exceeded');
+      expect((await act(b.id, 'reject', { reason: 'Not needed' })).status).toBe(200);
+      expect((await prisma.event.findUnique({ where: { id: event.id } })).registeredCount).toBe(1);
     });
   });
 

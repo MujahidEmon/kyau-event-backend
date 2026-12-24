@@ -5,7 +5,6 @@ import { validate } from '../../middlewares/validate.js';
 import {
   createRegistrationSchema,
   rejectRegistrationSchema,
-  cancelRegistrationSchema,
   createFormFieldSchema,
   updateFormFieldSchema,
   listRegistrationsQuerySchema,
@@ -31,13 +30,6 @@ registrationsRouter.get(
   '/:id/status-history',
   validate({ params: registrationIdParamsSchema, query: listRegistrationsQuerySchema }),
   controller.statusHistory,
-);
-
-// RG-09 — cancel self
-registrationsRouter.post(
-  '/:id/cancel',
-  validate({ params: registrationIdParamsSchema, body: cancelRegistrationSchema }),
-  controller.cancel,
 );
 
 // Ticket email — resend and preview (owner or staff with event scope).
@@ -67,14 +59,6 @@ registrationsRouter.post(
   validate({ params: registrationIdParamsSchema, body: rejectRegistrationSchema }),
   policy('registration:reject', { scope: 'any' }),
   controller.reject,
-);
-
-// RG-07 — waitlist (not approved; returns 501)
-registrationsRouter.post(
-  '/:id/waitlist',
-  validate({ params: registrationIdParamsSchema }),
-  policy('registration:waitlist', { scope: 'any' }),
-  controller.waitlist,
 );
 
 // RG-04 — detail (owner or staff scope; enforced in service)

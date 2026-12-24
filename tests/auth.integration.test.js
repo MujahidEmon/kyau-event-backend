@@ -29,6 +29,16 @@ async function seedUser(prisma) {
   });
 }
 
+/** Move a rotation outside the short retry window. */
+async function ageRotation(refreshToken) {
+  const { getPrisma } = await import('../src/config/prisma.js');
+  const { hashToken } = await import('../src/utils/crypto.js');
+  await getPrisma().refreshToken.updateMany({
+    where: { tokenHash: hashToken(refreshToken) },
+    data: { revokedAt: new Date(Date.now() - 5 * 60_000) },
+  });
+}
+
 suite('Auth integration (real DB)', () => {
   let prisma;
   let userId;
@@ -133,10 +143,37 @@ suite('Auth integration (real DB)', () => {
     expect(refreshed.body.data.refreshToken).not.toBe(first);
     expect(refreshed.body.data.accessToken).toBeTypeOf('string');
 
+    await ageRotation(first);
     // Reusing the old (rotated) token must fail as reuse.
     const reuse = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: first });
     expect(reuse.status).toBe(409);
     expect(reuse.body.code).toBe('refresh_token_reused');
+  });
+
+  it('forgives an immediate retry of a rotated token without ending the session', async () => {
+    const login = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: STUDENT.email, password: STUDENT.password });
+    const first = login.body.data.refreshToken;
+    const second = (await request(app).post('/api/v1/auth/refresh').send({ refreshToken: first })).body.data.refreshToken;
+
+    // The first response was lost, so the client asks again with the old token.
+    const retry = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: first });
+    expect(retry.status).toBe(200);
+    for (const refreshToken of [second, retry.body.data.refreshToken]) {
+      expect((await request(app).post('/api/v1/auth/refresh').send({ refreshToken })).status).toBe(200);
+    }
+  });
+
+  it('does not forgive a rotated token after logout', async () => {
+    const login = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: STUDENT.email, password: STUDENT.password });
+    const first = login.body.data.refreshToken;
+    const { accessToken, refreshToken } = (await request(app).post('/api/v1/auth/refresh').send({ refreshToken: first })).body.data;
+    await request(app).post('/api/v1/auth/logout').set('Authorization', `Bearer ${accessToken}`).send({ refreshToken });
+    const res = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: first });
+    expect(res.status).toBe(409);
   });
 
   it('revokes the whole family when a reused token is presented', async () => {
@@ -148,6 +185,7 @@ suite('Auth integration (real DB)', () => {
     const r1 = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: first });
     const second = r1.body.data.refreshToken;
 
+    await ageRotation(first);
     // Present the already-rotated token → reuse detected, family revoked.
     await request(app).post('/api/v1/auth/refresh').send({ refreshToken: first });
 

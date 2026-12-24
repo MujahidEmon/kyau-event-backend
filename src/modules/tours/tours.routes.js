@@ -19,7 +19,7 @@ eventToursRouter.use(authenticate());
 eventToursRouter.get(
   '/:eventId/tour',
   validate({ params: eventIdParamsSchema }),
-  policy(['event:read_dept', 'event:read_assigned'], { mode: 'any', scope: 'any' }),
+  policy(['event:read_dept', 'event:read_assigned', 'event:read_public'], { mode: 'any', scope: 'any' }),
   controller.get,
 );
 

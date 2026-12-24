@@ -201,46 +201,6 @@ suite('Integration-review fixes', () => {
     expect(res.headers['x-export-truncated']).toBe('false');
   });
 
-  it('M5: cancelling a paid registration notifies assigned verifiers', async () => {
-    const now = Date.now();
-    const ev = await prisma.event.create({ data: {
-      title: `FX Test Paid ${Math.random().toString(36).slice(2, 8)}`, slug: `fx-paid-${Math.random().toString(36).slice(2, 9)}`,
-      description: 'x', categoryId: ids.cat, departmentId: ids.d1, createdById: ids.org,
-      status: 'PUBLISHED', visibility: 'PUBLIC', venue: 'H', timezone: 'Asia/Dhaka',
-      startAt: new Date(now + 10 * 864e5), endAt: new Date(now + 10 * 864e5 + 36e5),
-      registrationOpenAt: new Date(now - 864e5), registrationCloseAt: new Date(now + 8 * 864e5),
-      capacity: 10, requiresApproval: false,
-    } });
-    const cfg = await prisma.eventPaymentConfig.create({
-      data: { eventId: ev.id, isPaid: true, feeAmount: 500, currency: 'BDT', proofRequired: false, paymentDeadline: new Date(now + 5 * 864e5) },
-    });
-    await prisma.paymentMethodAccount.create({ data: { configId: cfg.id, method: 'BKASH', receiverAccount: '01812345678' } });
-    await prisma.eventAssignment.create({ data: { eventId: ev.id, userId: ids.ver, assignmentType: 'PAYMENT_VERIFIER' } });
-
-    const stuToken = await helpers.token(ids.stu);
-    const reg = await request(app).post(`/api/v1/events/${ev.id}/registrations`).set(auth(stuToken)).send({});
-    await request(app).post(`/api/v1/registrations/${reg.body.data.id}/payments`).set(auth(stuToken))
-      .send({ method: 'BKASH', amount: 500, reference: 'FX-PAY-1' });
-    const verToken = await helpers.token(ids.ver);
-    await request(app).post(`/api/v1/payment-submissions/${(await prisma.paymentSubmission.findFirst({ where: { registrationId: reg.body.data.id } })).id}/verify`)
-      .set(auth(verToken)).send({});
-    expect((await prisma.registration.findUnique({ where: { id: reg.body.data.id } })).paymentStatus).toBe('VERIFIED');
-
-    const notesBefore = await prisma.notification.count({ where: { userId: ids.ver } });
-    const cancel = await request(app).post(`/api/v1/registrations/${reg.body.data.id}/cancel`).set(auth(stuToken)).send({});
-    if (cancel.status !== 200) console.log('CANCEL BODY:', JSON.stringify(cancel.body));
-    expect(cancel.status).toBe(200);
-
-    // Notification delivery is fire-and-forget after the commit, so wait for it
-    // instead of assuming it has landed by the time the HTTP response returns.
-    await waitForNotificationCount(prisma, ids.ver, notesBefore);
-    const notesAfter = await prisma.notification.count({ where: { userId: ids.ver } });
-    expect(notesAfter).toBeGreaterThan(notesBefore);
-
-    const audit = await prisma.auditLog.findFirst({ where: { action: 'registration.cancel.payment_followup' } });
-    expect(audit).not.toBeNull();
-  });
-
   it('L3: the user list omits phone numbers', async () => {
     // Promote org to dept admin so it may list users.
     const adminRole = await prisma.role.findUnique({ where: { name: 'DEPT_ADMIN' } });
@@ -257,7 +217,7 @@ suite('Integration-review fixes', () => {
     expect(me.body.data.phone).toBe('01711111111');
   });
 
-  it('L1: concurrent refresh of the same token cannot both succeed', async () => {
+  it('L1: two clients refreshing the same token at once both stay signed in', async () => {
     const email = `fx-refresh-${Date.now()}@kyau.edu.bd`;
     const passwordHash = await helpers.hashPassword('TestPass123', 10);
     await prisma.user.create({ data: { email, fullName: 'FX Refresh', passwordHash, status: 'ACTIVE' } });
@@ -269,10 +229,8 @@ suite('Integration-review fixes', () => {
       request(app).post('/api/v1/auth/refresh').send({ refreshToken }),
       request(app).post('/api/v1/auth/refresh').send({ refreshToken }),
     ]);
-    const ok = results.filter((r) => r.status === 200);
-    const failed = results.filter((r) => r.status !== 200);
-    expect(ok.length).toBe(1);
-    expect(failed.length).toBe(1);
+    expect(results.map((r) => r.status)).toEqual([200, 200]);
+    expect(results[0].body.data.refreshToken).not.toBe(results[1].body.data.refreshToken);
 
     await prisma.user.deleteMany({ where: { email } });
   });

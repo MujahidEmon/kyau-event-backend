@@ -28,7 +28,8 @@ const baseEventFields = {
   registrationCloseAt: isoDate,
   capacity: z.coerce.number().int().min(1).max(1_000_000),
   requiresApproval: z.coerce.boolean(),
-  allowWaitlist: z.coerce.boolean().default(false),
+  // Accepted so older clients keep working, but there is no waiting list.
+  allowWaitlist: z.any().transform(() => false).default(false),
   facultyRegistrationEnabled: z.coerce.boolean().default(false),
   studentsMustRegister: z.coerce.boolean().default(true),
   attendanceMandatory: z.coerce.boolean().default(false),
@@ -90,6 +91,13 @@ const updateEventFields = {
       schema.def?.innerType ? schema.def.innerType.optional() : schema.optional(),
     ]),
   ),
+  // Clearing the venue on an existing event sends null/empty string.
+  venue: z.string().trim().max(200).nullable().optional(),
+  venueId: z.string().uuid().nullable().optional(),
+  // Null clears an optional value.
+  coverMediaId: z.string().uuid().nullable().optional(),
+  contactEmail: z.string().email().max(254).nullable().optional(),
+  contactPhone: z.string().trim().max(20).nullable().optional(),
 };
 
 const updateEventObject = z

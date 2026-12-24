@@ -17,7 +17,7 @@ import { EDITABLE_STATUSES } from './events.constants.js';
 async function loadEventForManage(prisma, eventId) {
   const event = await prisma.event.findUnique({
     where: { id: eventId },
-    select: { id: true, departmentId: true, status: true },
+    select: { id: true, departmentId: true, status: true, visibility: true, audience: true },
   });
   if (!event) throw new NotFoundError('Event not found');
   return event;
@@ -46,13 +46,27 @@ function assertCanManage(principal, event) {
   }
 }
 
-function assertCanRead(principal, event) {
+async function assertCanRead(principal, event) {
   if (principal.isSuperAdmin) return;
   const ev = principal.eventPermissions.get(event.id);
   if (ev && (ev.has('event:read_assigned') || ev.has('*'))) return;
   const dept = principal.departmentPermissions.get(event.departmentId);
   if (dept && (dept.has('event:read_dept') || dept.has('*'))) return;
   if (principal.globalPermissions.has('event:read_any') || principal.globalPermissions.has('*')) return;
+  // Published public event content follows the same visibility rules as the
+  // event itself, so participants can browse the schedule before registering.
+  if (event.status === 'PUBLISHED' && event.visibility === 'PUBLIC') {
+    const audienceAllows =
+      event.audience !== 'DEPARTMENT' ||
+      Boolean(principal.departmentId && principal.departmentId === event.departmentId);
+    if (audienceAllows) return;
+  }
+  // Registered participants can view the schedule and speakers for their event.
+  const registration = await getPrisma().registration.findFirst({
+    where: { eventId: event.id, userId: principal.userId },
+    select: { id: true },
+  });
+  if (registration) return;
   throw new NotFoundError('Event not found');
 }
 
@@ -118,7 +132,7 @@ function serializeSpeaker(link, speaker) {
 export async function listSessions(principal, eventId) {
   const prisma = getPrisma();
   const event = await loadEventForManage(prisma, eventId);
-  assertCanRead(principal, event);
+  await assertCanRead(principal, event);
 
   const sessions = await prisma.eventSession.findMany({
     where: { eventId },
@@ -271,7 +285,7 @@ export async function deleteSession(principal, eventId, sessionId, { ip = null }
 export async function listSpeakers(principal, eventId) {
   const prisma = getPrisma();
   const event = await loadEventForManage(prisma, eventId);
-  assertCanRead(principal, event);
+  await assertCanRead(principal, event);
 
   const links = await prisma.eventSpeaker.findMany({
     where: { eventId },

@@ -8,7 +8,7 @@ export async function register(req, res) {
   if (idem?.replayed) return res.status(idem.status).json(idem.body);
   let registration;
   try {
-    registration = await service.register(req.auth.userId, req.validated.params.eventId, req.validated.body);
+    registration = await service.register(req.auth.userId, req.validated.params.eventId, req.validated.body, req.principal);
   } catch (err) {
     if (idem) await idem.release();
     throw err;
@@ -49,16 +49,6 @@ export async function reject(req, res) {
     ip: req.ip,
   });
   return success(res, { message: 'Registration rejected', data: registration });
-}
-
-export async function waitlist(req, res) {
-  const registration = await service.waitlistRegistration(req.principal, req.validated.params.id, { ip: req.ip });
-  return success(res, { message: 'Registration waitlisted', data: registration });
-}
-
-export async function cancel(req, res) {
-  const registration = await service.cancelRegistration(req.auth.userId, req.validated.params.id, req.validated.body ?? {});
-  return success(res, { message: 'Registration cancelled', data: registration });
 }
 
 export async function resendTicketEmail(req, res) {

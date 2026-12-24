@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { generateOpaqueToken, hashToken } from '../src/utils/crypto.js';
+import {
+  ticketQrTokenForTicket,
+  parseTicketQrToken,
+  emailQrTokenForTicket,
+  parseEmailQrToken,
+} from '../src/modules/attendance/tickets.service.js';
 
 // The ticket token is generated with the same primitives used by the tickets
 // service (generateOpaqueToken(32) + hashToken). These tests assert the
@@ -50,5 +56,45 @@ describe('QR payload safety', () => {
     // Random bytes will not parse as JSON, so nothing is recoverable from the
     // payload. (Random bytes may contain any byte, including quotes.)
     expect(() => JSON.parse(decoded)).toThrow();
+  });
+});
+
+describe('fixed signed ticket QR token', () => {
+  const ticket = {
+    id: '11111111-1111-4111-8111-111111111111',
+    issuedAt: new Date('2026-12-23T10:00:00.123Z'),
+  };
+
+  it('is deterministic for the same ticket row, including ISO-string dates', () => {
+    const fromDate = ticketQrTokenForTicket(ticket);
+    const fromIso = ticketQrTokenForTicket({
+      id: ticket.id,
+      issuedAt: '2026-12-23T10:00:00.123Z',
+    });
+    expect(fromDate).toBe(fromIso);
+    expect(fromDate).toBe(ticketQrTokenForTicket(ticket));
+  });
+
+  it('uses the same value for app and email', () => {
+    expect(emailQrTokenForTicket(ticket)).toBe(ticketQrTokenForTicket(ticket));
+    const parsed = parseTicketQrToken(ticketQrTokenForTicket(ticket));
+    expect(parsed).toEqual({
+      ticketId: ticket.id,
+      issuedAtMs: new Date(ticket.issuedAt).getTime(),
+    });
+    expect(parseEmailQrToken(ticketQrTokenForTicket(ticket))).toEqual(parsed);
+  });
+
+  it('rejects a tampered token and changes on reissue', () => {
+    const token = ticketQrTokenForTicket(ticket);
+    const tampered = `${token.slice(0, -1)}${token.endsWith('A') ? 'B' : 'A'}`;
+    expect(parseTicketQrToken(tampered)).toBeNull();
+    expect(parseTicketQrToken('not-a-token')).toBeNull();
+
+    const reissued = ticketQrTokenForTicket({
+      id: '22222222-2222-4222-8222-222222222222',
+      issuedAt: ticket.issuedAt,
+    });
+    expect(reissued).not.toBe(token);
   });
 });

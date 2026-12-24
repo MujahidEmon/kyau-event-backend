@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../../middlewares/authenticate.js';
 import { policy } from '../../middlewares/access-policy.js';
 import { validate } from '../../middlewares/validate.js';
+import { sensitiveLimiter } from '../../middlewares/rate-limit.js';
 import {
   updateMeSchema,
   updateUserSchema,
@@ -20,7 +21,13 @@ usersRouter.use(authenticate());
 
 // US-01 / US-02 — self profile
 usersRouter.get('/me', controller.me);
-usersRouter.patch('/me', validate({ body: updateMeSchema }), controller.updateMe);
+usersRouter.patch(
+  '/me',
+  // Throttle password guesses without limiting ordinary profile edits.
+  (req, res, next) => (req.body?.currentPassword ? sensitiveLimiter(req, res, next) : next()),
+  validate({ body: updateMeSchema }),
+  controller.updateMe,
+);
 
 // Self event duties (event assignments with their event summary). Declared
 // before `/:id` so `/me/assignments` is not captured as a user id.

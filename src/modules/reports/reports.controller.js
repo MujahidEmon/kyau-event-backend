@@ -2,6 +2,7 @@ import { success } from '../../utils/response.js';
 import { sendCsv, safeFilename } from '../../utils/csv.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
 import * as service from './reports.service.js';
+import { buildReportPdf } from './reports.pdf.service.js';
 import * as dashboard from '../dashboard/dashboard.service.js';
 
 // ---------------------------------------------------------------------------
@@ -51,6 +52,26 @@ export async function participants(req, res) {
   return success(res, { message: 'OK', data, meta });
 }
 
+/** PDF download of one report. Audited like the CSV export. */
+export function reportPdf(kind) {
+  return async (req, res) => {
+    const { eventId } = req.validated.params;
+    const { pdf, filename, rows, total } = await buildReportPdf(req.principal, eventId, kind);
+    await recordAudit({
+      actorId: req.auth.userId,
+      action: 'report.export',
+      targetType: 'event',
+      targetId: eventId,
+      after: { report: kind, format: 'pdf', rows, total },
+      ip: req.ip,
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename(filename)}.pdf"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.status(200).send(pdf);
+  };
+}
+
 /**
  * CSV export of the authorized participant list.
  *
@@ -70,7 +91,7 @@ export async function participantsCsv(req, res) {
     status: req.validated.query.status,
     paymentStatus: req.validated.query.paymentStatus,
     q: req.validated.query.q,
-  });
+  }, { maxLimit: EXPORT_CAP, exporting: true });
 
   const truncated = meta.total > data.length;
 

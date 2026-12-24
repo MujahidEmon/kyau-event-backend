@@ -135,8 +135,9 @@ suite('Two-stage event approval (real DB)', () => {
 
     const final = await act(ids.superAdmin, id, 'approve', { note: 'approved' });
     expect(final.status).toBe(200);
-    expect(final.body.data.status).toBe('APPROVED');
+    expect(final.body.data.status).toBe('PUBLISHED');
     expect(final.body.data.approvedById).toBe(ids.superAdmin);
+    expect(final.body.data.publishedAt).toBeTruthy();
 
     const history = await prisma.eventStatusHistory.findMany({
       where: { eventId: id },
@@ -146,7 +147,7 @@ suite('Two-stage event approval (real DB)', () => {
       'DRAFT',
       'PENDING_HOD_APPROVAL',
       'PENDING_SUPER_ADMIN_APPROVAL',
-      'APPROVED',
+      'PUBLISHED',
     ]);
     expect(history.find((h) => h.stage === 'HOD')?.reviewerAuthority).toBe('HOD');
   });
@@ -159,13 +160,14 @@ suite('Two-stage event approval (real DB)', () => {
     expect(submit.body.data.status).toBe('PENDING_SUPER_ADMIN_APPROVAL');
   });
 
-  it('auto-approves a Super-Admin-created event on submit', async () => {
+  it('auto-approves and publishes a Super-Admin-created event on submit', async () => {
     const created = await createEventAs(ids.superAdmin);
     const id = created.body.data.id;
     const submit = await act(ids.superAdmin, id, 'submit');
     expect(submit.status).toBe(200);
-    expect(submit.body.data.status).toBe('APPROVED');
+    expect(submit.body.data.status).toBe('PUBLISHED');
     expect(submit.body.data.approvedById).toBe(ids.superAdmin);
+    expect(submit.body.data.publishedAt).toBeTruthy();
   });
 
   it('rejects final approval out of sequence (409)', async () => {
@@ -183,6 +185,15 @@ suite('Two-stage event approval (real DB)', () => {
     await act(ids.faculty1, id, 'submit');
     const res = await act(ids.hod2, id, 'hod-approve', {});
     expect([403, 404]).toContain(res.status);
+  });
+
+  it('forbids Super Admin from bypassing the HOD approval stage (403)', async () => {
+    const created = await createEventAs(ids.faculty1);
+    const id = created.body.data.id;
+    await act(ids.faculty1, id, 'submit');
+    const res = await act(ids.superAdmin, id, 'hod-approve', {});
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('hod_stage_forbidden');
   });
 
   it('forbids approving your own event, even as Super Admin', async () => {
@@ -231,6 +242,6 @@ suite('Two-stage event approval (real DB)', () => {
       .send({ description: 'super admin edit' });
 
     expect(edit.status).toBe(200);
-    expect(edit.body.data.status).toBe('APPROVED');
+    expect(edit.body.data.status).toBe('PUBLISHED');
   });
 });

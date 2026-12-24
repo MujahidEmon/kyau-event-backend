@@ -93,6 +93,65 @@ async function resolveTargetEventId(req) {
   return undefined;
 }
 
+// Super Admin decisions on somebody else's event.
+const REVIEW_KEYS = new Set(['event:approve', 'event:reject', 'event:hod_approve', 'event:hod_reject']);
+
+const EVENT_REF = { event: { select: { id: true, departmentId: true, createdById: true } } };
+
+/** The event a request would change, by mounted resource. Null when there is none. */
+async function loadChangedEvent(req) {
+  const prisma = getPrisma();
+  const { params } = req;
+  const id = params.eventId ?? params.id;
+  const viaEvent = async (model, rowId) =>
+    (await model.findUnique({ where: { id: rowId }, select: EVENT_REF }))?.event;
+
+  switch (req.baseUrl.split('/').pop()) {
+    case 'events':
+      return id ? prisma.event.findUnique({ where: { id }, ...EVENT_REF.event }) : null;
+    case 'registrations':
+      return viaEvent(prisma.registration, id);
+    case 'attendance':
+      return viaEvent(prisma.attendanceRecord, id);
+    case 'committees':
+      return viaEvent(prisma.committee, id);
+    case 'certificates':
+      return viaEvent(prisma.certificate, id);
+    case 'tickets':
+      return viaEvent(prisma.ticket, params.ticketId);
+    case 'payment-configs':
+      return viaEvent(prisma.eventPaymentConfig, params.configId);
+    case 'tasks': {
+      const task = await prisma.committeeTask.findUnique({ where: { id }, select: { committee: { select: EVENT_REF } } });
+      return task?.committee.event;
+    }
+    case 'payment-submissions': {
+      const row = await prisma.paymentSubmission.findUnique({ where: { id }, select: { registration: { select: EVENT_REF } } });
+      return row?.registration.event;
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * On an event somebody else created, a Super Admin reads and reviews; changing
+ * or running it stays with its own staff. Another role or an assignment that
+ * grants the key on that event (e.g. also being its HOD) still counts.
+ */
+async function assertSuperAdminMayChange(req, principal, required, mode) {
+  if (req.method === 'GET' || req.method === 'HEAD') return;
+  if ([required].flat().every((key) => REVIEW_KEYS.has(key))) return;
+  const event = await loadChangedEvent(req);
+  if (!event || event.createdById === principal.userId) return;
+  const ownGrants = { ...principal, isSuperAdmin: false, globalPermissions: new Set() };
+  if (can(ownGrants, required, { mode, eventId: event.id, departmentId: event.departmentId })) return;
+  throw new ForbiddenError(
+    'A Super Admin can only approve or reject events created by others',
+    'super_admin_review_only',
+  );
+}
+
 /**
  * Build the authorization middleware for a permission key (or keys).
  *
@@ -120,6 +179,7 @@ export function policy(required, { mode = 'all', scope = 'auto', allowSelf } = {
       }
 
       if (principal.isSuperAdmin) {
+        await assertSuperAdminMayChange(req, principal, required, mode);
         return next();
       }
 

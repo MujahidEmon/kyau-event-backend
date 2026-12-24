@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { PNG_BYTES } from './helpers/files.js';
 
 // Deeper adversarial probes targeting the gaps found by code inspection.
 const dbUrl = process.env.TEST_DATABASE_URL || '';
@@ -73,7 +74,7 @@ beforeAll(async () => {
   const now = Date.now();
   ids.ev = (await prisma.event.create({ data: {
     title: 'SK Test Event', slug: `sk-${Date.now()}`, description: 'x', categoryId: ids.cat, departmentId: d.id,
-    createdById: org.id, status: 'PUBLISHED', visibility: 'PRIVATE', venue: 'H', timezone: 'Asia/Dhaka',
+    createdById: org.id, status: 'PUBLISHED', visibility: 'PUBLIC', venue: 'H', timezone: 'Asia/Dhaka',
     startAt: new Date(now + 10 * 864e5), endAt: new Date(now + 10 * 864e5 + 36e5),
     registrationOpenAt: new Date(now - 864e5), registrationCloseAt: new Date(now + 8 * 864e5),
     capacity: 3, requiresApproval: false,
@@ -96,7 +97,7 @@ suite('Security — deeper probes', () => {
     const stTok = await helpers.token(ids.sta);
     const reg = await request(app).post(`/api/v1/events/${ids.ev}/registrations`).set(auth(stTok)).send({});
     const up = await request(app).post('/api/v1/media/uploads').set(auth(stTok))
-      .field('purpose', 'PAYMENT_PROOF').attach('file', Buffer.from('proof'), { filename: 'p.png', contentType: 'image/png' });
+      .field('purpose', 'PAYMENT_PROOF').attach('file', PNG_BYTES, { filename: 'p.png', contentType: 'image/png' });
     const sub = await request(app).post(`/api/v1/registrations/${reg.body.data.id}/payments`).set(auth(stTok))
       .send({ method: 'BKASH', amount: 500, reference: 'SK-PROOF-1', proofMediaId: up.body.data.id });
     expect(sub.status).toBe(201);
@@ -145,12 +146,29 @@ suite('Security — deeper probes', () => {
     expect(res.body.meta.namesIncluded).toBe(true);
   });
 
+  it('SK3c: an event scanner cannot open full registration detail', async () => {
+    const reg = await prisma.registration.findFirst({ where: { eventId: ids.ev } });
+    const scTok = await helpers.token(ids.sc);
+    const res = await request(app).get(`/api/v1/registrations/${reg.id}`).set(auth(scTok));
+    expect([403, 404]).toContain(res.status);
+  });
+
+  it('SK3d: a payment verifier sees registration summary without participant answers', async () => {
+    const reg = await prisma.registration.findFirst({ where: { eventId: ids.ev } });
+    const verTok = await helpers.token(ids.ver);
+    const res = await request(app).get(`/api/v1/registrations/${reg.id}`).set(auth(verTok));
+    expect(res.status).toBe(200);
+    expect(res.body.data.id).toBe(reg.id);
+    expect(res.body.data.answers).toBeUndefined();
+    expect(res.body.data.documents).toBeUndefined();
+  });
+
   it('SK11 (D-A fixed): duplicate payment reference is rejected globally, including concurrently', async () => {
     // Two different students submit the SAME reference concurrently.
     const now = Date.now();
     const ev = await prisma.event.create({ data: {
       title: 'SK Test DupRef', slug: `sk-dupref-${now}`, description: 'x', categoryId: ids.cat,
-      departmentId: ids.d, createdById: ids.org, status: 'PUBLISHED', visibility: 'PRIVATE', venue: 'H', timezone: 'Asia/Dhaka',
+      departmentId: ids.d, createdById: ids.org, status: 'PUBLISHED', visibility: 'PUBLIC', venue: 'H', timezone: 'Asia/Dhaka',
       startAt: new Date(now + 10 * 864e5), endAt: new Date(now + 10 * 864e5 + 36e5),
       registrationOpenAt: new Date(now - 864e5), registrationCloseAt: new Date(now + 8 * 864e5),
       capacity: 10, requiresApproval: false,
@@ -199,14 +217,14 @@ suite('Security — deeper probes', () => {
     } });
     const tok = await helpers.token(ids.sta);
     const res = await request(app).post(`/api/v1/events/${draft.id}/registrations`).set(auth(tok)).send({});
-    expect(res.status).toBe(422);
+    expect(res.status).toBe(404); // hidden, not just refused
   });
 
   it('SK5: capacity cannot be bypassed by racing many registrations', async () => {
     const now = Date.now();
     const small = await prisma.event.create({ data: {
       title: 'SK Test Small', slug: `sk-small-${Date.now()}`, description: 'x', categoryId: ids.cat,
-      departmentId: ids.d, createdById: ids.org, status: 'PUBLISHED', visibility: 'PRIVATE', venue: 'H', timezone: 'Asia/Dhaka',
+      departmentId: ids.d, createdById: ids.org, status: 'PUBLISHED', visibility: 'PUBLIC', venue: 'H', timezone: 'Asia/Dhaka',
       startAt: new Date(now + 10 * 864e5), endAt: new Date(now + 10 * 864e5 + 36e5),
       registrationOpenAt: new Date(now - 864e5), registrationCloseAt: new Date(now + 8 * 864e5),
       capacity: 1, requiresApproval: false,
@@ -234,7 +252,7 @@ suite('Security — deeper probes', () => {
     const now = Date.now();
     const evB = await prisma.event.create({ data: {
       title: 'SK Test Event B', slug: `sk-b-${Date.now()}`, description: 'x', categoryId: ids.cat,
-      departmentId: ids.d, createdById: ids.org, status: 'PUBLISHED', visibility: 'PRIVATE', venue: 'H', timezone: 'Asia/Dhaka',
+      departmentId: ids.d, createdById: ids.org, status: 'PUBLISHED', visibility: 'PUBLIC', venue: 'H', timezone: 'Asia/Dhaka',
       startAt: new Date(now + 36e5), endAt: new Date(now + 5 * 36e5),
       registrationOpenAt: new Date(now - 864e5), registrationCloseAt: new Date(now + 30 * 60e3),
       capacity: 50, requiresApproval: false,

@@ -8,7 +8,7 @@ import {
   ValidationError,
 } from '../../utils/app-error.js';
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
-import { hashPassword } from '../../utils/password.js';
+import { hashPassword, verifyPassword } from '../../utils/password.js';
 import { generateOpaqueToken, hashToken } from '../../utils/crypto.js';
 import { ROLE_DEFINITIONS } from '../access-control/permissions.constants.js';
 import { can } from '../access-control/access-control.service.js';
@@ -24,6 +24,7 @@ const PUBLIC_SELECT = {
   fullName: true,
   email: true,
   studentId: true,
+  avatarMediaId: true,
   status: true,
   departmentId: true,
   lastLoginAt: true,
@@ -55,6 +56,7 @@ function serializeUser(user) {
     email: user.email,
     studentId: user.studentId,
     phone: user.phone,
+    avatarMediaId: user.avatarMediaId ?? null,
     status: user.status,
     department: user.department ?? null,
     roles: (user.userRoles ?? []).map((ur) => ({
@@ -80,10 +82,43 @@ export async function updateMe(userId, input, { ip } = {}) {
   const before = await prisma.user.findUnique({ where: { id: userId }, select: SELF_SELECT });
   if (!before) throw new UnauthorizedError();
 
-  const data = { ...input };
+  const { currentPassword, ...data } = input;
   if (data.email !== undefined) data.email = data.email.toLowerCase();
 
+  if (data.avatarMediaId) {
+    const asset = await prisma.mediaAsset.findUnique({
+      where: { id: data.avatarMediaId },
+      select: { ownerUserId: true, purpose: true },
+    });
+    if (!asset || asset.ownerUserId !== userId || asset.purpose !== 'PROFILE_PHOTO') {
+      throw new ValidationError([
+        {
+          field: 'avatarMediaId',
+          code: 'invalid_avatar',
+          message: 'Profile picture must be a PROFILE_PHOTO file you uploaded',
+        },
+      ]);
+    }
+  }
+
   if (data.email && data.email !== before.email) {
+    // Email is the sign-in name: a borrowed, unlocked device must not be enough
+    // to take the account over.
+    const { passwordHash } = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { passwordHash: true },
+    });
+    if (!currentPassword || !(await verifyPassword(currentPassword, passwordHash))) {
+      throw new ValidationError([
+        {
+          field: 'currentPassword',
+          code: currentPassword ? 'invalid_password' : 'required',
+          message: currentPassword
+            ? 'Current password is incorrect'
+            : 'Enter your current password to change your email',
+        },
+      ]);
+    }
     const clash = await prisma.user.findFirst({
       where: { email: data.email, id: { not: userId } },
       select: { id: true },
@@ -321,6 +356,22 @@ export async function updateUserStatus(principal, id, status, { ip } = {}) {
 
   if (before.status === status) return serializeUser(before);
 
+  if (status === 'INACTIVE' && before.userRoles?.some((ur) => ur.role.name === 'SUPER_ADMIN')) {
+    const otherActiveSuperAdmins = await prisma.userRole.count({
+      where: {
+        role: { name: 'SUPER_ADMIN' },
+        userId: { not: id },
+        user: { is: { status: 'ACTIVE' } },
+      },
+    });
+    if (otherActiveSuperAdmins === 0) {
+      throw new ConflictError(
+        'At least one active Super Admin account must remain',
+        'last_super_admin',
+      );
+    }
+  }
+
   return prisma.$transaction(async (tx) => {
     const user = await tx.user.update({
       where: { id },
@@ -388,7 +439,7 @@ export async function assignRole(principal, id, input, { ip } = {}) {
 
 export async function revokeRole(principal, id, roleId, { ip } = {}) {
   const prisma = getPrisma();
-  const user = await prisma.user.findUnique({ where: { id }, select: { id: true, departmentId: true } });
+  const user = await prisma.user.findUnique({ where: { id }, select: { id: true, departmentId: true, status: true } });
   if (!user) throw new NotFoundError('User not found');
   assertCanAccessUser(principal, user, 'user:assign_role');
 
@@ -396,6 +447,22 @@ export async function revokeRole(principal, id, roleId, { ip } = {}) {
   if (!assignment) throw new NotFoundError('Role assignment not found');
 
   const role = await prisma.role.findUnique({ where: { id: roleId } });
+
+  if (role?.name === 'SUPER_ADMIN' && user.status === 'ACTIVE') {
+    const otherActiveSuperAdmins = await prisma.userRole.count({
+      where: {
+        role: { name: 'SUPER_ADMIN' },
+        userId: { not: id },
+        user: { is: { status: 'ACTIVE' } },
+      },
+    });
+    if (otherActiveSuperAdmins === 0) {
+      throw new ConflictError(
+        'At least one active Super Admin account must remain',
+        'last_super_admin',
+      );
+    }
+  }
 
   return prisma.$transaction(async (tx) => {
     await tx.userRole.delete({ where: { id: assignment.id } });

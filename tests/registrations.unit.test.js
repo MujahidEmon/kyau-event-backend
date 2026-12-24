@@ -18,13 +18,8 @@ describe('registration transition table (STATE-TRANSITIONS §2.2)', () => {
     ['approve', 'WAITLISTED', 'APPROVED'],
     ['reject', 'PENDING', 'REJECTED'],
     ['reject', 'WAITLISTED', 'REJECTED'],
-    ['waitlist', 'PENDING', 'WAITLISTED'],
+    ['reject', 'APPROVED', 'REJECTED'],
     ['confirm', 'APPROVED', 'CONFIRMED'],
-    ['cancel', 'PENDING', 'CANCELLED'],
-    ['cancel', 'APPROVED', 'CANCELLED'],
-    ['cancel', 'CONFIRMED', 'CANCELLED'],
-    ['withdraw', 'APPROVED', 'WITHDRAWN'],
-    ['withdraw', 'CONFIRMED', 'WITHDRAWN'],
   ];
   for (const [action, from, to] of legal) {
     it(`allows ${action}: ${from}`, () => {
@@ -39,11 +34,11 @@ describe('registration transition table (STATE-TRANSITIONS §2.2)', () => {
     ['approve', 'REJECTED'],
     ['confirm', 'PENDING'],
     ['confirm', 'CONFIRMED'],
-    ['cancel', 'REJECTED'],
-    ['cancel', 'CANCELLED'],
-    ['cancel', 'WITHDRAWN'],
-    ['withdraw', 'PENDING'],
-    ['waitlist', 'APPROVED'],
+    ['reject', 'CONFIRMED'],
+    // Not part of this version.
+    ['cancel', 'PENDING'],
+    ['withdraw', 'APPROVED'],
+    ['waitlist', 'PENDING'],
     ['unknown', 'PENDING'],
   ];
   for (const [action, from] of illegal) {

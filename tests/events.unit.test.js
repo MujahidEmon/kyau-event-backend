@@ -21,9 +21,10 @@ describe('event transition table (STATE-TRANSITIONS §1.3)', () => {
     ['submit', 'REJECTED', 'PENDING_HOD_APPROVAL'],
     ['hod_approve', 'PENDING_HOD_APPROVAL', 'PENDING_SUPER_ADMIN_APPROVAL'],
     ['hod_reject', 'PENDING_HOD_APPROVAL', 'REJECTED'],
-    ['approve', 'PENDING_SUPER_ADMIN_APPROVAL', 'APPROVED'],
+    // Final approval publishes directly.
+    ['approve', 'PENDING_SUPER_ADMIN_APPROVAL', 'PUBLISHED'],
     // Legacy single-stage rows remain approvable.
-    ['approve', 'SUBMITTED', 'APPROVED'],
+    ['approve', 'SUBMITTED', 'PUBLISHED'],
     ['reject', 'SUBMITTED', 'REJECTED'],
     ['publish', 'APPROVED', 'PUBLISHED'],
     ['cancel', 'DRAFT', 'CANCELLED'],

@@ -4,8 +4,13 @@ import { hasPermission } from '../../utils/permissions.js';
 import {
   ASSIGNMENT_GRANTS,
   COMMITTEE_ROLE_GRANTS,
+  EVENT_MANAGEMENT_KEYS,
+  PERMISSION_KEYS,
   ROLE_DEFINITIONS,
+  SELF_SERVICE_PERMISSIONS,
 } from './permissions.constants.js';
+
+const SELF_SERVICE_KEYS = new Set(SELF_SERVICE_PERMISSIONS);
 
 /**
  * Resolve a user's effective authorization into a principal context:
@@ -80,8 +85,16 @@ export async function resolvePrincipal(userId) {
     } else if (def.scope === 'DEPARTMENT') {
       // A department-scoped role must be bound to a department. `ur.departmentId`
       // may be null on legacy rows; fall back to the user's own department.
+      // Self-service keys carried by a department role still apply to the
+      // caller's own records everywhere (e.g. faculty registering for another
+      // department's event), so keep those in globalPermissions.
       const deptId = ur.departmentId ?? user.departmentId;
-      if (deptId) addTo(departmentPermissions, deptId, def.permissions);
+      const deptKeys = [];
+      for (const p of def.permissions) {
+        if (SELF_SERVICE_KEYS.has(p)) globalPermissions.add(p);
+        else deptKeys.push(p);
+      }
+      if (deptId) addTo(departmentPermissions, deptId, deptKeys);
     } else if (def.scope === 'SELF') {
       // Self-scoped permissions are only ever evaluated against the caller's own
       // records, so they are safe to treat as global here; scope checks enforce
@@ -123,7 +136,7 @@ export async function resolvePrincipal(userId) {
   // by role, and strip them defensively from role-derived scopes. Explicit
   // event assignments (e.g. EVENT_ORGANIZER on a central event the Admin
   // created, or REGISTRATION_MANAGER) remain event-scoped grants, so the Admin
-  // can manage registrations for that event only.
+  // manages registrations only for that specific event.
   const hasAdminRole = user.userRoles.some((ur) => ur.role.name === 'ADMIN');
   if (hasAdminRole && !isSuperAdmin) {
     const stripRegistration = (set) => {
@@ -156,8 +169,21 @@ export function flattenPermissions(principal) {
   return [...all].sort();
 }
 
-/** Scoped grants for clients that need per-event/department UI gating. */
-export function scopedPermissions(principal) {
+/**
+ * Scoped grants for clients that need per-event/department UI gating.
+ *
+ * A Super Admin gets the event-management keys only for the events they created
+ * (`ownEventIds`); on every other event they review.
+ */
+export function scopedPermissions(principal, { ownEventIds = [] } = {}) {
+  if (principal.isSuperAdmin) {
+    const scopes = scopedPermissions({ ...principal, isSuperAdmin: false });
+    return {
+      ...scopes,
+      global: PERMISSION_KEYS.filter((key) => !EVENT_MANAGEMENT_KEYS.includes(key)).sort(),
+      events: { ...scopes.events, ...Object.fromEntries(ownEventIds.map((id) => [id, ['*']])) },
+    };
+  }
   return {
     global: [...principal.globalPermissions].sort(),
     departments: Object.fromEntries(
@@ -265,6 +291,7 @@ export async function resolveUserKind(userId) {
     isStudent: roles.has('STUDENT'),
     isFaculty: roles.has('FACULTY') || roles.has('ORGANIZER'),
     isFacultyStaff: roles.has('FACULTY_STAFF'),
+    isGuest: roles.has('GUEST'),
     isAdmin: roles.has('ADMIN'),
     isSuperAdmin: roles.has('SUPER_ADMIN'),
   };

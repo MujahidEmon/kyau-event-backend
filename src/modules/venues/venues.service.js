@@ -6,6 +6,7 @@ import {
   UnprocessableError,
 } from '../../utils/app-error.js';
 import { getPagination, buildPaginationMeta, buildOrderBy } from '../../utils/pagination.js';
+import { canAtAnyScope } from '../access-control/access-control.service.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
 import { notifyEventUpdate } from '../notifications/notifications.service.js';
 import {
@@ -31,7 +32,8 @@ import {
 
 const VENUE_SORTABLE = ['name', 'capacity', 'createdAt'];
 
-const VENUE_SELECT = {
+// A function, not a constant: "upcoming" must mean now, not server start-up.
+const venueSelect = () => ({
   id: true,
   name: true,
   location: true,
@@ -55,7 +57,7 @@ const VENUE_SELECT = {
       event: { select: { id: true, title: true, slug: true } },
     },
   },
-};
+});
 
 /**
  * Project a venue row into its API shape, deriving the live "is this room
@@ -150,7 +152,7 @@ export async function listVenues(query) {
 
   const [total, rows] = await prisma.$transaction([
     prisma.venue.count({ where }),
-    prisma.venue.findMany({ where, orderBy, skip, take, select: VENUE_SELECT }),
+    prisma.venue.findMany({ where, orderBy, skip, take, select: venueSelect() }),
   ]);
 
   const now = new Date();
@@ -159,7 +161,7 @@ export async function listVenues(query) {
 
 export async function getVenue(id) {
   const prisma = getPrisma();
-  const venue = await prisma.venue.findUnique({ where: { id }, select: VENUE_SELECT });
+  const venue = await prisma.venue.findUnique({ where: { id }, select: venueSelect() });
   if (!venue) throw new NotFoundError('Venue not found');
   return serializeVenue(venue);
 }
@@ -167,10 +169,13 @@ export async function getVenue(id) {
 /**
  * Venue detail plus its upcoming approved bookings, so a client can render a
  * simple calendar / "booked" indicator.
+ *
+ * People who create events also see who holds each booking, so they can sort out
+ * a clash. Everyone else (students can read venues) gets the booking only.
  */
-export async function getVenueSchedule(id, { from = new Date(), to } = {}) {
+export async function getVenueSchedule(id, { from = new Date(), to } = {}, principal = null) {
   const prisma = getPrisma();
-  const venue = await prisma.venue.findUnique({ where: { id }, select: VENUE_SELECT });
+  const venue = await prisma.venue.findUnique({ where: { id }, select: venueSelect() });
   if (!venue) throw new NotFoundError('Venue not found');
 
   const where = {
@@ -189,11 +194,34 @@ export async function getVenueSchedule(id, { from = new Date(), to } = {}) {
       startAt: true,
       endAt: true,
       purpose: true,
-      event: { select: { id: true, title: true, slug: true } },
+      event: {
+        select: {
+          id: true,
+          title: true,
+          slug: true,
+          department: { select: { code: true } },
+          createdBy: { select: { fullName: true, department: { select: { code: true } } } },
+        },
+      },
     },
   });
 
-  return { venue, bookings };
+  const showBooker = canAtAnyScope(principal, ['event:create', 'event:update'], { mode: 'any' });
+  return {
+    venue,
+    bookings: bookings.map(({ event: { department, createdBy, ...event }, ...booking }) => ({
+      ...booking,
+      event,
+      ...(showBooker
+        ? {
+            bookedBy: {
+              name: createdBy.fullName,
+              department: department?.code ?? createdBy.department?.code ?? null,
+            },
+          }
+        : {}),
+    })),
+  };
 }
 
 /**
@@ -255,7 +283,7 @@ export async function createVenue(principal, input, { ip } = {}) {
           status: input.status ?? 'ACTIVE',
           createdById: principal.userId,
         },
-        select: VENUE_SELECT,
+        select: venueSelect(),
       });
       await recordAudit(
         {
@@ -280,7 +308,7 @@ export async function createVenue(principal, input, { ip } = {}) {
 
 export async function updateVenue(principal, id, input, { ip } = {}) {
   const prisma = getPrisma();
-  const before = await prisma.venue.findUnique({ where: { id }, select: VENUE_SELECT });
+  const before = await prisma.venue.findUnique({ where: { id }, select: venueSelect() });
   if (!before) throw new NotFoundError('Venue not found');
 
   if (input.departmentId !== undefined) {
@@ -311,7 +339,7 @@ export async function updateVenue(principal, id, input, { ip } = {}) {
           ...(input.departmentId !== undefined ? { departmentId: input.departmentId } : {}),
           ...(input.status !== undefined ? { status: input.status } : {}),
         },
-        select: VENUE_SELECT,
+        select: venueSelect(),
       });
       await recordAudit(
         {
@@ -356,7 +384,7 @@ export async function deactivateVenue(principal, id, { ip } = {}) {
   }
 
   return prisma.$transaction(async (tx) => {
-    const updated = await tx.venue.update({ where: { id }, data: { status: 'INACTIVE' }, select: VENUE_SELECT });
+    const updated = await tx.venue.update({ where: { id }, data: { status: 'INACTIVE' }, select: venueSelect() });
     await recordAudit(
       {
         actorId: principal.userId,
@@ -637,7 +665,7 @@ export async function createAllocation(principal, eventId, input, { ip } = {}) {
   const event = await loadEventForAllocation(prisma, eventId);
   assertCanRequestForEvent(principal, event);
 
-  const venue = await prisma.venue.findUnique({ where: { id: input.venueId }, select: VENUE_SELECT });
+  const venue = await prisma.venue.findUnique({ where: { id: input.venueId }, select: venueSelect() });
   if (!venue) throw new NotFoundError('Venue not found');
   if (venue.status !== 'ACTIVE') {
     throw new UnprocessableError('This venue is inactive and cannot be requested', 'venue_inactive');

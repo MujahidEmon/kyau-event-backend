@@ -16,12 +16,13 @@ import { logger } from './logger.js';
 
 let client = null;
 let storeFactory = null;
-let initialised = false;
+const CONNECT_TIMEOUT_MS = 5000;
 
-function init() {
-  if (initialised) return;
-  initialised = true;
-
+/**
+ * Connect to Redis. Must finish BEFORE the app module is imported: limiters pick
+ * their store when they are created, and a store needs a live connection.
+ */
+export async function connectRateLimitStore() {
   if (!env.REDIS_URL) {
     logger.info('rate_limit_store=memory (no REDIS_URL configured)');
     return;
@@ -32,17 +33,29 @@ function init() {
   client.on('error', (err) => logger.error({ err }, 'redis_rate_limit_client_error'));
   client.on('connect', () => logger.info('redis_rate_limit_connected'));
 
-  // Connect in the background; the limiter falls back until it is ready.
-  client.connect().catch((err) => {
+  let timer;
+  try {
+    await Promise.race([
+      client.connect(),
+      new Promise((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('Redis connection timed out')), CONNECT_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (err) {
     logger.error({ err }, 'redis_rate_limit_connect_failed');
     logger.warn('rate_limit_store=memory (Redis unavailable, falling back)');
+    const failed = client;
     client = null;
-    storeFactory = null;
-  });
+    await failed.disconnect().catch(() => {});
+    return;
+  } finally {
+    clearTimeout(timer);
+  }
 
-  storeFactory = () =>
+  storeFactory = (prefix) =>
     new RedisStore({
-      // A unique prefix per limiter is supplied by the caller via `prefix`.
+      // Namespace keys so the login/refresh/password limiters never collide.
+      prefix: `${prefix}:`,
       sendCommand: (...args) => client.sendCommand(args),
     });
 }
@@ -53,12 +66,8 @@ function init() {
  * @param {string} prefix unique namespace per limiter
  */
 export function getRateLimitStore(prefix) {
-  init();
   if (!storeFactory || !client?.isReady) return undefined;
-  const base = storeFactory();
-  // Namespace keys so the login/refresh/password limiters never collide.
-  base.prefix = `${prefix}:`;
-  return base;
+  return storeFactory(prefix);
 }
 
 /** Close the Redis connection during graceful shutdown. */

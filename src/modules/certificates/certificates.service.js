@@ -3,7 +3,9 @@ import { ConflictError, NotFoundError, UnprocessableError } from '../../utils/ap
 import { getPagination, buildPaginationMeta } from '../../utils/pagination.js';
 import { generateOpaqueToken } from '../../utils/crypto.js';
 import { recordAudit } from '../audit-logs/audit.service.js';
-import { queueCertificateEmail } from '../email/email.service.js';
+import { processOutbox, queueCertificateEmail } from '../email/email.service.js';
+import { notifyCertificateIssued } from '../notifications/notifications.service.js';
+import { logger } from '../../config/logger.js';
 import { renderCertificatePdf } from './certificate-pdf.js';
 
 /**
@@ -62,6 +64,30 @@ function serialise(cert) {
     revokedReason: cert.revokedReason,
     reissuedFromId: cert.reissuedFromId,
   };
+}
+
+/**
+ * Tell recipients about new certificates, after commit. Emails are queued one at
+ * a time and delivered in a single pass: issuing hundreds at once must not start
+ * hundreds of parallel PDF renders. Never throws.
+ */
+async function announceCertificates(items) {
+  try {
+    for (const { certificate, recipientEmail, userId } of items) {
+      await notifyCertificateIssued(userId, {
+        eventId: certificate.eventId,
+        eventTitle: certificate.eventTitle,
+        certificateId: certificate.id,
+      });
+      if (recipientEmail) {
+        await queueCertificateEmail({ ...certificate, recipientEmail }, { immediate: false });
+      }
+    }
+    // The outbox worker delivers whatever this pass does not reach.
+    if (items.length > 0) await processOutbox({ limit: 20 });
+  } catch (err) {
+    logger.warn({ err }, 'certificate_announcement_failed');
+  }
 }
 
 function newCertificateNumber() {
@@ -157,9 +183,8 @@ async function loadIssuableRegistration(tx, registrationId) {
 /**
  * The single certificate-eligibility predicate.
  *
+ * Certificates are awarded only to participants with recorded attendance.
  * Event-wide attendance is binary in this MVP: attended → 100%, otherwise 0%.
- * `attendanceMandatory` is an independent requirement even when the percentage
- * threshold is 0.
  */
 function certificateEligibility(registration, config) {
   if (!config || !config.enabled) {
@@ -168,12 +193,12 @@ function certificateEligibility(registration, config) {
   if (registration.status !== 'CONFIRMED') {
     return { eligible: false, code: 'registration_not_confirmed', message: 'Certificates are issued only for confirmed registrations' };
   }
-  if (registration.event?.attendanceMandatory && !registration.attendance) {
-    return { eligible: false, code: 'attendance_required', message: 'Attendance is mandatory for this certificate' };
-  }
-  const attendancePercentage = registration.attendance ? 100 : 0;
-  if (attendancePercentage < (config.minAttendancePercentage ?? 0)) {
-    return { eligible: false, code: 'not_eligible', message: 'Participant does not meet the certificate eligibility rules' };
+  if (!registration.attendance) {
+    return {
+      eligible: false,
+      code: 'not_eligible',
+      message: 'Only attendees with recorded attendance are eligible for a certificate',
+    };
   }
   return { eligible: true };
 }
@@ -211,7 +236,7 @@ export async function issueForRegistration(principal, registrationId, { ip } = {
         { actorId: principal.userId, action: 'certificate.issue', targetType: 'registration', targetId: registrationId, after: { certificateId: certificate.id, certificateNumber: certificate.certificateNumber }, ip },
         tx,
       );
-      return { certificate, recipientEmail: registration.user.email };
+      return { certificate, recipientEmail: registration.user.email, userId: registration.userId };
     });
   } catch (err) {
     if (err?.code === 'P2002') {
@@ -220,7 +245,7 @@ export async function issueForRegistration(principal, registrationId, { ip } = {
     throw err;
   }
 
-  queueCertificateEmail({ ...result.certificate, recipientEmail: result.recipientEmail }).catch(() => {});
+  void announceCertificates([result]);
   return serialise(result.certificate);
 }
 
@@ -267,10 +292,6 @@ export async function listEligibleParticipants(principal, eventId, query) {
   const prisma = getPrisma();
   await resolveEventAccess(principal, eventId, ['certificate:issue']);
 
-  const event = await prisma.event.findUnique({
-    where: { id: eventId },
-    select: { id: true, attendanceMandatory: true },
-  });
   const config = await prisma.eventCertificateConfig.findUnique({ where: { eventId } });
   if (!config || !config.enabled) {
     return {
@@ -281,11 +302,11 @@ export async function listEligibleParticipants(principal, eventId, query) {
   }
 
   const { page, limit, skip, take } = getPagination(query);
-  const requiresAttendance = Boolean(event?.attendanceMandatory) || config.minAttendancePercentage > 0;
+  // Only confirmed registrations with a recorded attendance check-in are eligible.
   const where = {
     eventId,
     status: 'CONFIRMED',
-    ...(requiresAttendance ? { attendance: { isNot: null } } : {}),
+    attendance: { isNot: null },
   };
 
   const [total, rows] = await prisma.$transaction([
@@ -331,22 +352,16 @@ export async function bulkIssue(principal, eventId, { ip } = {}) {
   const prisma = getPrisma();
   await resolveEventAccess(principal, eventId, ['certificate:issue']);
 
-  const event = await prisma.event.findUnique({
-    where: { id: eventId },
-    select: { id: true, title: true, attendanceMandatory: true },
-  });
-  if (!event) throw new NotFoundError('Event not found');
-
   const config = await prisma.eventCertificateConfig.findUnique({ where: { eventId } });
   if (!config || !config.enabled) {
     throw new ConflictError('Certificates are not enabled for this event', 'certificate_disabled');
   }
 
-  const requiresAttendance = event.attendanceMandatory || config.minAttendancePercentage > 0;
+  // Issue only to confirmed attendees with a recorded check-in.
   const where = {
     eventId,
     status: 'CONFIRMED',
-    ...(requiresAttendance ? { attendance: { isNot: null } } : {}),
+    attendance: { isNot: null },
   };
 
   const registrations = await prisma.registration.findMany({
@@ -379,7 +394,7 @@ export async function bulkIssue(principal, eventId, { ip } = {}) {
       const certificate = await prisma.$transaction((tx) =>
         createCertificateRecord(tx, registration, config, { actorId: principal.userId }),
       );
-      created.push({ certificate, recipientEmail: registration.user.email });
+      created.push({ certificate, recipientEmail: registration.user.email, userId: registration.userId });
     } catch (err) {
       // A concurrent issuance can win the partial unique index; treat as skipped.
       if (err?.code !== 'P2002') throw err;
@@ -402,9 +417,7 @@ export async function bulkIssue(principal, eventId, { ip } = {}) {
     prisma,
   );
 
-  for (const item of created) {
-    queueCertificateEmail({ ...item.certificate, recipientEmail: item.recipientEmail }).catch(() => {});
-  }
+  void announceCertificates(created);
 
   return {
     totalEligible: registrations.length,
@@ -506,6 +519,16 @@ export async function reissue(principal, certificateId, { ip } = {}) {
     const eligibility = certificateEligibility(registration, config);
     if (!eligibility.eligible) throwIneligible(eligibility);
 
+    if (old.status !== 'ACTIVE') {
+      const active = await tx.certificate.findFirst({
+        where: { registrationId: old.registrationId, status: 'ACTIVE' },
+        select: { id: true },
+      });
+      if (active) {
+        throw new ConflictError('A newer certificate is already active for this registration', 'certificate_already_issued');
+      }
+    }
+
     if (old.status === 'ACTIVE') {
       await tx.certificate.update({
         where: { id: old.id },
@@ -521,11 +544,11 @@ export async function reissue(principal, certificateId, { ip } = {}) {
       { actorId: principal.userId, action: 'certificate.reissue', targetType: 'certificate', targetId: created.id, before: { certificateId: old.id }, after: { certificateNumber: created.certificateNumber }, ip },
       tx,
     );
-    return { created, recipientEmail: registration.user.email };
+    return { certificate: created, recipientEmail: registration.user.email, userId: registration.userId };
   });
 
-  queueCertificateEmail({ ...result.created, recipientEmail: result.recipientEmail }).catch(() => {});
-  return serialise(result.created);
+  void announceCertificates([result]);
+  return serialise(result.certificate);
 }
 
 // ---------------------------------------------------------------------------

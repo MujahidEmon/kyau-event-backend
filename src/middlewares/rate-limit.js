@@ -24,6 +24,8 @@ function makeLimiter({ windowMs, max, message, keyGenerator, prefix }) {
     keyGenerator,
     // Shared store when REDIS_URL is set; in-memory otherwise.
     store: getRateLimitStore(prefix),
+    // A Redis outage must not take login down with it.
+    passOnStoreError: true,
     handler: (_req, res) => {
       res.status(429).json({ success: false, message, code: 'rate_limited' });
     },

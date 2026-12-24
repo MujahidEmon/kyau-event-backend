@@ -1,6 +1,7 @@
 import { getPrisma } from '../../config/prisma.js';
 import { NotFoundError } from '../../utils/app-error.js';
 import { getPagination, buildPaginationMeta } from '../../utils/pagination.js';
+import { can } from '../access-control/access-control.service.js';
 
 /**
  * Report access mirrors the normal endpoints: a caller must hold a report or
@@ -94,11 +95,16 @@ export async function registrationSummary(principal, eventId) {
 /** Fields approved for the participant list. No payment data, no proofs. */
 export const PARTICIPANT_FIELDS = Object.freeze(['studentName', 'studentId', 'status', 'paymentStatus', 'registeredAt']);
 
-export async function participantList(principal, eventId, query) {
+/** `maxLimit` lets the CSV export exceed the page-size cap of the JSON list. */
+export async function participantList(principal, eventId, query, { maxLimit, exporting = false } = {}) {
   const prisma = getPrisma();
-  await resolveReportableEvent(principal, eventId);
+  const event = await resolveReportableEvent(principal, eventId);
+  // The route only knows the caller may export somewhere; it must be this event.
+  if (exporting && !can(principal, 'report:export', { eventId, departmentId: event.departmentId })) {
+    throw new NotFoundError('Event not found');
+  }
 
-  const { page, limit, skip, take } = getPagination(query);
+  const { page, limit, skip, take } = getPagination(query, { maxLimit });
   const where = { eventId };
   if (query.status) where.status = query.status;
   if (query.paymentStatus) where.paymentStatus = query.paymentStatus;

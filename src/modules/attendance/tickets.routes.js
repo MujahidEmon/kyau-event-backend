@@ -4,6 +4,7 @@ import { policy } from '../../middlewares/access-policy.js';
 import { validate } from '../../middlewares/validate.js';
 import { success } from '../../utils/response.js';
 import * as tickets from './tickets.service.js';
+import { queueTicketEmailForRegistration } from '../email/email.service.js';
 import { z } from 'zod';
 
 const registrationIdParamsSchema = z.object({ id: z.string().uuid() });
@@ -13,7 +14,7 @@ const ticketIdParamsSchema = z.object({ ticketId: z.string().uuid() });
 export const registrationTicketRouter = Router();
 registrationTicketRouter.use(authenticate());
 
-// TK-01 — view own ticket (issues/refreshes and returns the opaque token once)
+// TK-01 — view own ticket (fixed signed QR token; same as the ticket email)
 registrationTicketRouter.get(
   '/:id/ticket',
   validate({ params: registrationIdParamsSchema }),
@@ -34,6 +35,8 @@ ticketsRouter.post(
   policy('event:update', { scope: 'any' }),
   async (req, res) => {
     const data = await tickets.reissueTicket(req.principal, req.validated.params.ticketId, { ip: req.ip });
+    // The QR in the earlier email no longer works, so send the new one.
+    queueTicketEmailForRegistration(data.registrationId, { force: true }).catch(() => {});
     return success(res, { message: 'Ticket reissued', data });
   },
 );

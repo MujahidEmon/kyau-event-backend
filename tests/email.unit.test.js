@@ -46,6 +46,26 @@ describe('email templates', () => {
     expect(rendered.html).toContain('KYAU-ABC123');
   });
 
+  it('attaches the PDF certificate to certificate emails', async () => {
+    const pdfBase64 = Buffer.from('%PDF-1.4 test certificate').toString('base64');
+    const rendered = await renderCertificateEmail({
+      recipientName: 'Ayesha Rahman',
+      eventTitle: 'Annual Research Seminar',
+      certificateNumber: 'KYAU-PDF123',
+      issuedAt: '2026-12-01T00:00:00Z',
+      pdfBase64,
+      pdfFilename: 'certificate-KYAU-PDF123.pdf',
+    });
+
+    const pdf = rendered.attachments.find(
+      (attachment) => attachment.contentType === 'application/pdf',
+    );
+    expect(pdf).toBeTruthy();
+    expect(pdf.filename).toBe('certificate-KYAU-PDF123.pdf');
+    expect(pdf.content).toBe(pdfBase64);
+    expect(rendered.html).toContain('PDF certificate is attached');
+  });
+
   it('rejects an unknown template', async () => {
     await expect(renderEmail('nope', {})).rejects.toThrow(/Unknown email template/);
   });

@@ -1,6 +1,7 @@
 import { success, created, noContent } from '../../utils/response.js';
 import { beginIdempotent } from '../../utils/idempotency.js';
 import * as service from './payments.service.js';
+import * as review from './payments.review.service.js';
 
 export async function getConfig(req, res) {
   const data = await service.getPaymentConfig(req.principal, req.validated.params.eventId);
@@ -55,4 +56,16 @@ export async function detail(req, res) {
 export async function proof(req, res) {
   const data = await service.getProofForSubmission(req.principal, req.validated.params.id);
   return success(res, { message: 'OK', data });
+}
+
+export async function bulkVerify(req, res) {
+  const data = await review.bulkVerifyPayments(
+    req.principal,
+    req.validated.params.eventId,
+    { ...req.validated.body, ip: req.ip },
+  );
+  return success(res, {
+    message: `Verified ${data.verified} of ${data.total} payment submissions`,
+    data,
+  });
 }

@@ -148,6 +148,12 @@ Evaluated in one place, inside the transaction that satisfies the second conditi
 - Registration `APPROVED` alone must **not** confirm an `UNPAID`/`SUBMITTED` registration.
 - A `REJECTED` payment must not leave a `CONFIRMED` registration.
 
+**Explicit confirm-with-verify (approved product change):** the verifier may
+send `approvePending: true` on verify (or bulk verify). That is an explicit
+approval decision, recorded as history `PENDING → APPROVED` by the verifier,
+after which the normal cascade confirms, issues the ticket, and queues its
+email. A plain verify without the flag still leaves `PENDING` untouched.
+
 ### 2.4 Illegal examples (→ `409`)
 
 `CONFIRMED → APPROVED`, `REJECTED → CONFIRMED`, `CANCELLED → anything`, double `approve`, `cancel` after `WITHDRAWN`.
@@ -172,13 +178,13 @@ increments the counter only when a slot exists. The partial unique index
 `registrations_active_unique` is the second guard against duplicate active
 registrations. Verified by a 6-concurrent-request test against capacity 2.
 
-**Waiting list (D-B)** — not approved; `POST /registrations/:id/waitlist`
-returns `501 feature_unavailable`. `WAITLISTED` remains a valid status but no
-path creates it.
+**Waiting list and self-cancellation** — not in this version. There is no route
+for either; a full event returns `409 capacity_exceeded`. `WAITLISTED` and
+`WITHDRAWN` remain valid only for older rows, and `CANCELLED` is set when staff
+cancel the event. The matching rows in the tables above do not apply.
 
-**Cancellation (D-17)** — implemented with the proposed default: self-cancel is
-allowed for `PENDING`/`APPROVED`/`CONFIRMED` before `event.startAt`; otherwise
-`422 cancellation_window_closed`. Cancellation decrements `registeredCount`.
+**Rejection** — allowed from `PENDING` and `APPROVED`, unless the payment is
+`VERIFIED` (no refunds in this version): `409 payment_already_verified`.
 
 **Confirmation cascade** — confirmed only via `isConfirmationSatisfied()`:
 `status ∈ {APPROVED, CONFIRMED}` **and** `paymentStatus ∈ {VERIFIED, WAIVED}`.
@@ -306,33 +312,36 @@ revoked row *and* creates a new active row). The column-unique was replaced by a
 **partial unique index** `tickets_active_unique (registration_id) WHERE status = 'ACTIVE'`,
 and `Registration.ticket` became `tickets Ticket[]`. See ERD §13.
 
-**Token.** `generateOpaqueToken(32)` (256-bit, base64url). Only
-`sha256(token)` is stored (`token_hash`, unique). The raw token is returned to
-the owner once per retrieval and never logged or persisted.
+**Token.** The QR code is a deterministic HMAC-signed token bound to the ticket
+row (`t1.<ticketId>.<issuedAtMs>.<signature>`). The same fixed token is returned
+by `GET /registrations/{id}/ticket`, rendered in the mobile app and web, and
+embedded in the ticket email/preview. A random `token_hash` remains as a legacy
+check-in backstop. No student PII is carried in the token.
 
-**Payload.** The QR payload is the raw token itself — no student id, phone,
-email, event title, fee, or payment data. Tested against PII patterns.
+**Payload.** The QR payload is the signed token itself — no student id, phone,
+email, event title, fee, or payment data. Tested against PII patterns. Because
+the signature covers ticket id + issuedAt, a participant cannot alter the code.
 
 **Automatic issuance.** A ticket is issued inside the same transaction whenever a
 registration transitions to `CONFIRMED` (registration auto-confirm, staff
 approval with satisfied payment, or payment verification cascade).
 
 **Owner retrieval.** `GET /registrations/{id}/ticket` refuses (409) unless the
-registration is `CONFIRMED`. Because only the hash is stored, a previously
-displayed token cannot be reproduced; retrieval therefore **refreshes the active
-ticket's token in place** (same ticket row, new hash). Old screenshots stop
-working — acceptable for a static QR, and it avoids row churn.
+registration is `CONFIRMED`. Re-fetching returns the **same fixed token**; the
+token is never rotated by the participant and the app and email QR match.
 
 **Staff reissue.** `POST /tickets/{ticketId}/reissue` revokes the current ticket
 and creates a new one in one transaction, setting `reissued_from_id` to preserve
-the chain. Requires `event:update` on the event.
+the chain. The new row yields a new fixed token; Requires `event:update` on the
+event.
 
 **Revocation.** Cancelling a registration revokes its active ticket in the same
 transaction. `revokeEventTickets()` is provided for the event-cancel path
 (Prompt 17 wiring).
 
 **Never exposed.** Responses never include `token_hash`; only the owner receives
-a raw token, and staff reissue returns the new token to the staff member.
+the fixed QR token, and staff reissue returns the new ticket's token to the
+staff member.
 
 ---
 
