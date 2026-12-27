@@ -3,6 +3,7 @@ import { logger } from './config/logger.js';
 import { connectDatabase, disconnectDatabase } from './config/prisma.js';
 import { closeRateLimitStore, connectRateLimitStore } from './config/rate-limit-store.js';
 import { startEmailWorker, stopEmailWorker } from './modules/email/email.worker.js';
+import { startReminderWorker, stopReminderWorker } from './modules/notifications/event-notices.service.js';
 
 // Connect the shared rate-limit store first: limiters choose their store when the
 // app module loads, so `app.js` is imported only after the connection attempt.
@@ -59,6 +60,7 @@ async function bootstrap() {
     process.exit(1);
   }
   startEmailWorker();
+  startReminderWorker();
 
   let shuttingDown = false;
   async function shutdown(signal) {
@@ -74,6 +76,7 @@ async function bootstrap() {
 
     server.close(async () => {
       stopEmailWorker();
+      stopReminderWorker();
       await disconnectDatabase();
       await closeRateLimitStore();
       logger.info('server_closed');

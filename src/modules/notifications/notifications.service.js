@@ -16,7 +16,38 @@ export const NOTIFICATION_TYPES = Object.freeze({
   EVENT_APPROVAL_DECISION: 'EVENT_APPROVAL_DECISION',
   CERTIFICATE_ISSUED: 'CERTIFICATE_ISSUED',
   EVENT_ASSIGNMENT: 'EVENT_ASSIGNMENT',
+  EVENT_PUBLISHED: 'EVENT_PUBLISHED',
+  EVENT_REMINDER: 'EVENT_REMINDER',
 });
+
+/** Save notification rows. Pass a transaction client to save them atomically. */
+export function insertNotifications(entries, client = getPrisma()) {
+  return client.notification.createManyAndReturn({
+    data: entries.map((e) => ({
+      userId: e.userId,
+      type: e.type,
+      title: e.title,
+      body: e.body,
+      data: e.data ?? null,
+    })),
+    select: { id: true, userId: true, type: true, title: true, body: true, data: true },
+  });
+}
+
+/** Send saved rows to the recipients' phones. Never throws or waits. */
+export function pushNotifications(rows) {
+  if (env.isTest || rows.length === 0) return;
+  dispatchPush(
+    rows.map((row) => ({
+      userId: row.userId,
+      type: row.type,
+      title: row.title,
+      body: row.body,
+      data: row.data,
+      notificationId: row.id,
+    })),
+  ).catch((err) => logger.warn({ err }, 'push_dispatch_failed'));
+}
 
 /**
  * Fire-and-forget notification emission.
@@ -34,30 +65,8 @@ export async function notify(entries) {
   if (list.length === 0) return { delivered: 0 };
 
   try {
-    const prisma = getPrisma();
-    const rows = await prisma.notification.createManyAndReturn({
-      data: list.map((e) => ({
-        userId: e.userId,
-        type: e.type,
-        title: e.title,
-        body: e.body,
-        data: e.data ?? null,
-      })),
-      select: { id: true, userId: true, type: true, title: true, body: true, data: true },
-    });
-
-    if (!env.isTest && rows.length > 0) {
-      dispatchPush(
-        rows.map((row) => ({
-          userId: row.userId,
-          type: row.type,
-          title: row.title,
-          body: row.body,
-          data: row.data,
-          notificationId: row.id,
-        })),
-      ).catch((err) => logger.warn({ err }, 'push_dispatch_failed'));
-    }
+    const rows = await insertNotifications(list);
+    pushNotifications(rows);
 
     return { delivered: rows.length };
   } catch (err) {

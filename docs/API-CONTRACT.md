@@ -909,6 +909,9 @@ returns `404` rather than `403` so existence is not leaked. Tested.
 | Registration approved / rejected | `REGISTRATION_STATUS` |
 | Payment verified / rejected / resubmission requested | `PAYMENT_STATUS` |
 | Announcement posted | `EVENT_ANNOUNCEMENT` (confirmed registrants) |
+| Public event published for the first time | `EVENT_PUBLISHED` (active students; only the event's department unless the audience is `UNIVERSITY`) |
+| Time or venue changed on a live event, or on its next publish after re-approval | `EVENT_UPDATE` (active registrations) |
+| 24 hours and 1 hour before the start, checked every minute | `EVENT_REMINDER` (registrants confirmed before that moment; once each) |
 
 **Correctness independence (requirement).** `notify()` never throws: every
 failure is logged and swallowed, and emission happens **after** the business

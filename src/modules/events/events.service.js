@@ -14,6 +14,11 @@ import {
   notifyEventApprovalDecision,
 } from '../notifications/notifications.service.js';
 import {
+  notifyEventPublished,
+  notifyScheduleChanged,
+  scheduleOf,
+} from '../notifications/event-notices.service.js';
+import {
   canTransition,
   nextStatus,
   deriveEventState,
@@ -727,7 +732,8 @@ export async function updateEvent(principal, id, input, { ip } = {}) {
         action: requiresReapproval ? 'event.reapproval_required' : 'event.update',
         targetType: 'event',
         targetId: id,
-        before: { title: before.title, status: before.status },
+        // The schedule is what participants last saw; publishing again compares with it.
+        before: { title: before.title, status: before.status, schedule: scheduleOf(before) },
         after: {
           title: event.title,
           status: event.status,
@@ -748,7 +754,35 @@ export async function updateEvent(principal, id, input, { ip } = {}) {
       )
       .catch(() => {});
   }
+  // Still live after the edit: tell participants now. Otherwise they hear when it
+  // is published again (see transitionEvent).
+  if (before.status === 'PUBLISHED' && updated.status === 'PUBLISHED') {
+    notifyScheduleChanged(updated, scheduleOf(before)).catch(() => {});
+  }
   return updated;
+}
+
+/**
+ * Schedule participants last saw, for an event about to be published.
+ * `first` is true when it has never been public before.
+ */
+async function lastPublicSchedule(tx, eventId) {
+  const published = await tx.eventStatusHistory.findFirst({
+    where: { eventId, OR: [{ toStatus: 'PUBLISHED' }, { fromStatus: 'PUBLISHED' }] },
+    select: { id: true },
+  });
+  if (!published) return { first: true, schedule: null };
+  const edit = await tx.auditLog.findFirst({
+    where: {
+      targetType: 'event',
+      targetId: eventId,
+      action: 'event.reapproval_required',
+      beforeSummary: { path: ['status'], equals: 'PUBLISHED' },
+    },
+    orderBy: { createdAt: 'desc' },
+    select: { beforeSummary: true },
+  });
+  return { first: false, schedule: edit?.beforeSummary?.schedule ?? null };
 }
 
 /**
@@ -843,6 +877,9 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
       });
     }
 
+    // Read before this transition adds its own history row.
+    const lastPublic = to === 'PUBLISHED' ? await lastPublicSchedule(tx, id) : null;
+
     const event = await tx.event.update({ where: { id }, data, select: ADMIN_SELECT });
     await tx.eventStatusHistory.create({
       data: {
@@ -927,6 +964,7 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
       eventTitle: before.title,
       to,
       stage: historyMeta.stage,
+      lastPublic,
     };
   });
 
@@ -937,6 +975,12 @@ export async function transitionEvent(principal, id, action, { reason = null, ip
       eventTitle: result.eventTitle,
       message: 'this event has been cancelled',
     }).catch(() => {});
+  }
+
+  if (result.lastPublic?.first) {
+    notifyEventPublished(result.event).catch(() => {});
+  } else if (result.lastPublic) {
+    notifyScheduleChanged(result.event, result.lastPublic.schedule).catch(() => {});
   }
 
   if (result.approval.userIds.length > 0) {

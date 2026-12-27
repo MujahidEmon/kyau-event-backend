@@ -11,6 +11,12 @@ describes what is implemented today; this file records when it changed.
 
 ## [Unreleased]
 
+### 2026-12-27 — New event, change and reminder notices
+
+- Students are notified when a public event is first published, when the time or
+  venue of an event they registered for changes, and 24 hours and 1 hour before it
+  starts. No schema or environment change.
+
 ### 2026-12-24 — Real accounts seed
 
 - `npm run seed:people` creates the accounts listed in `prisma/seed-data/people.json`
